@@ -9,7 +9,7 @@
 use crate::{
     decode_frame, encode_frame, nonce::PersistentNonceSequence, BidirectionalDelivery, Direction,
     DirectionHealth, DirectionState, MessageKind, ReceiptPolicy, ReplayWindow, ReportHistory,
-    ResyncPlan, SessionHealth, SessionState,
+    SessionHealth, SessionState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::{
@@ -1138,7 +1138,7 @@ mod tests {
         assert!(outbox.pending.is_empty());
         assert_eq!(
             outbox.replay_range(1, 3),
-            ResyncPlan::Replay(vec![
+            crate::ResyncPlan::Replay(vec![
                 crate::ReportRecord {
                     sequence: 1,
                     outcome: REPORT_RECEIVED
@@ -1166,7 +1166,7 @@ mod tests {
         }
         assert!(matches!(
             outbox.replay_range(1, 2),
-            ResyncPlan::RestartSession { .. }
+            crate::ResyncPlan::RestartSession { .. }
         ));
     }
 
