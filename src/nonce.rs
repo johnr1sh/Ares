@@ -41,7 +41,10 @@ impl PersistentNonceSequence {
         record[12..20].copy_from_slice(&(!0_u64).to_be_bytes());
         file.write_all(&record)?;
         file.sync_all()?;
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             File::open(parent)?.sync_all()?;
         }
         Ok(())
@@ -51,7 +54,11 @@ impl PersistentNonceSequence {
         let path = path.as_ref().to_path_buf();
         let lock_path = append_suffix(&path, ".lock");
         let mut lock_options = OpenOptions::new();
-        lock_options.read(true).write(true).create(true).truncate(false);
+        lock_options
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false);
         set_private_mode(&mut lock_options);
         let lock_file = lock_options.open(lock_path)?;
         lock_file.try_lock_exclusive().map_err(|error| {
@@ -120,7 +127,9 @@ impl PersistentNonceSequence {
 
     /// Persist the next counter before returning its 96-bit nonce.
     pub fn next_nonce(&mut self) -> io::Result<[u8; 12]> {
-        let next = self.counter.checked_add(1)
+        let next = self
+            .counter
+            .checked_add(1)
             .ok_or_else(|| io::Error::other("AEAD nonce counter exhausted"))?;
 
         let mut record = [0_u8; RECORD_LEN];
@@ -141,7 +150,6 @@ impl PersistentNonceSequence {
         nonce[4..].copy_from_slice(&next.to_be_bytes());
         Ok(nonce)
     }
-
 }
 
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {

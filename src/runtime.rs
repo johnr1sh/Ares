@@ -240,8 +240,12 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
     }
 
     let nonce_sequence = Arc::new(Mutex::new(
-        PersistentNonceSequence::open(&config.nonce_state_path)
-            .with_context(|| format!("open durable nonce journal {}", config.nonce_state_path.display()))?,
+        PersistentNonceSequence::open(&config.nonce_state_path).with_context(|| {
+            format!(
+                "open durable nonce journal {}",
+                config.nonce_state_path.display()
+            )
+        })?,
     ));
     let (acceptor, connector) = build_tls(&config)?;
     let listener = TcpListener::bind(config.bind_addr)
@@ -316,7 +320,12 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
     let accept_task = accept_loop(listener, acceptor, Arc::clone(&auth), Arc::clone(&config));
     let connect_task = connect_loop(connector, Arc::clone(&auth), Arc::clone(&config));
     let udp_task = udp_supervisor(
-        udp, delivery, keys, nonce_sequence, Arc::clone(&auth), config
+        udp,
+        delivery,
+        keys,
+        nonce_sequence,
+        Arc::clone(&auth),
+        config,
     );
 
     tokio::select! {
@@ -497,11 +506,17 @@ async fn send_loop(
         match socket.send_to(&datagram, config.peer_addr).await {
             Ok(sent) if sent == datagram.len() => {}
             Ok(_) => {
-                eprintln!("ARES_PROBE_SEND_FAILED local={} reason=non_atomic_datagram", local_name(config.local_is_a));
+                eprintln!(
+                    "ARES_PROBE_SEND_FAILED local={} reason=non_atomic_datagram",
+                    local_name(config.local_is_a)
+                );
                 continue;
             }
             Err(error) => {
-                eprintln!("ARES_PROBE_SEND_RETRY local={} error={error}", local_name(config.local_is_a));
+                eprintln!(
+                    "ARES_PROBE_SEND_RETRY local={} error={error}",
+                    local_name(config.local_is_a)
+                );
                 continue;
             }
         }
@@ -733,8 +748,21 @@ async fn queue_and_send_report(
         return Ok(());
     }
     outbox.insert(sequence, status, time::Instant::now())?;
-    if let Err(error) = send_report(socket, keys, nonce_sequence, config, direction, sequence, status).await {
-        eprintln!("ARES_REPORT_SEND_RETRY local={} sequence={sequence} error={error}", local_name(config.local_is_a));
+    if let Err(error) = send_report(
+        socket,
+        keys,
+        nonce_sequence,
+        config,
+        direction,
+        sequence,
+        status,
+    )
+    .await
+    {
+        eprintln!(
+            "ARES_REPORT_SEND_RETRY local={} sequence={sequence} error={error}",
+            local_name(config.local_is_a)
+        );
     }
     Ok(())
 }
@@ -796,11 +824,14 @@ impl ReportOutbox {
         if self.pending.len() >= MAX_PENDING_REPORTS {
             bail!("pending report outbox reached its configured bound");
         }
-        self.pending.insert(sequence, PendingReport {
-            status,
-            transmissions: 1,
-            retry_at: now + REPORT_RETRY_BASE,
-        });
+        self.pending.insert(
+            sequence,
+            PendingReport {
+                status,
+                transmissions: 1,
+                retry_at: now + REPORT_RETRY_BASE,
+            },
+        );
         Ok(())
     }
 
@@ -813,13 +844,17 @@ impl ReportOutbox {
     }
 
     fn due(&mut self, now: time::Instant) -> (Vec<(u64, u8)>, usize) {
-        let due: Vec<u64> = self.pending.iter()
+        let due: Vec<u64> = self
+            .pending
+            .iter()
             .filter_map(|(sequence, report)| (report.retry_at <= now).then_some(*sequence))
             .collect();
         let mut retransmit = Vec::new();
         let mut expired = 0;
         for sequence in due {
-            let Some(report) = self.pending.get_mut(&sequence) else { continue };
+            let Some(report) = self.pending.get_mut(&sequence) else {
+                continue;
+            };
             if report.transmissions >= REPORT_MAX_TRANSMISSIONS {
                 self.pending.remove(&sequence);
                 expired += 1;
@@ -827,7 +862,9 @@ impl ReportOutbox {
             }
             report.transmissions += 1;
             let multiplier = 1_u32 << u32::from(report.transmissions.saturating_sub(1).min(3));
-            let delay = REPORT_RETRY_BASE.saturating_mul(multiplier).min(REPORT_RETRY_MAX);
+            let delay = REPORT_RETRY_BASE
+                .saturating_mul(multiplier)
+                .min(REPORT_RETRY_MAX);
             report.retry_at = now + delay;
             retransmit.push((sequence, report.status));
         }
@@ -835,7 +872,9 @@ impl ReportOutbox {
     }
 
     #[cfg(test)]
-    fn len(&self) -> usize { self.pending.len() }
+    fn len(&self) -> usize {
+        self.pending.len()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1106,11 +1145,9 @@ mod tests {
         }
         assert!(outbox.is_full());
         assert_eq!(outbox.len(), MAX_PENDING_REPORTS);
-        assert!(outbox.insert(
-            MAX_PENDING_REPORTS as u64 + 1,
-            REPORT_MISSING,
-            now,
-        ).is_err());
+        assert!(outbox
+            .insert(MAX_PENDING_REPORTS as u64 + 1, REPORT_MISSING, now,)
+            .is_err());
         assert_eq!(outbox.len(), MAX_PENDING_REPORTS);
     }
 
@@ -1160,11 +1197,17 @@ mod tests {
     #[test]
     fn duplicate_authenticated_report_is_idempotent_and_can_be_acknowledged_again() {
         let mut ledger = BidirectionalDelivery::new(ReceiptPolicy::default()).unwrap();
-        ledger.direction_mut(Direction::AToB).record_sent(1).unwrap();
+        ledger
+            .direction_mut(Direction::AToB)
+            .record_sent(1)
+            .unwrap();
         let mut inbox = ReportInbox::default();
 
         assert_eq!(inbox.status(1), None);
-        ledger.direction_mut(Direction::AToB).record_remote_received(1).unwrap();
+        ledger
+            .direction_mut(Direction::AToB)
+            .record_remote_received(1)
+            .unwrap();
         inbox.remember(1, REPORT_RECEIVED);
 
         // An identical replay is recognized from the bounded inbox history;

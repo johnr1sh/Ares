@@ -263,11 +263,7 @@ impl DeliveryLedger {
         self.record_remote_report(sequence, false)
     }
 
-    fn record_remote_report(
-        &mut self,
-        sequence: u64,
-        received: bool,
-    ) -> Result<(), ReceiptError> {
+    fn record_remote_report(&mut self, sequence: u64, received: bool) -> Result<(), ReceiptError> {
         if self.state == DirectionState::Closed {
             return Err(ReceiptError::Closed);
         }
