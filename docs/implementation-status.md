@@ -53,7 +53,7 @@ This validates the tested Linux namespace topology and impairment profiles only.
 
 ## Latest development change (2026-11-28)
 
-The receipt ledger tolerates authenticated receiver reports arriving out of order. It retains them in a bounded map keyed by probe sequence and applies outcomes in sequence order. The new runtime adds bounded report retransmission and ACK-of-ACK; duplicate reports trigger another ACK without double application.
+The receipt ledger tolerates authenticated receiver reports arriving out of order. It retains them in a bounded map keyed by probe sequence and applies outcomes in sequence order. The new runtime adds bounded report retransmission (24 total transmissions with ~17 s retention) and ACK-of-ACK; duplicate reports trigger another ACK without double application.
 
 The new regression coverage verifies that a later missing report cannot overtake an earlier success, that both outcomes are applied in original probe order once the gap closes, and that a duplicate buffered report is rejected without double-counting. This change has been committed for CI validation; do not treat it as validated until its workflow run passes.
 
@@ -62,7 +62,7 @@ The new regression coverage verifies that a later missing report cannot overtake
 
 Implemented in the working tree for CI validation:
 
-- Bounded report retransmission (at most six transmissions with capped exponential backoff), report acknowledgement, and duplicate-safe acknowledgement-of-acknowledgement recovery.
+- Bounded report retransmission (at most 24 transmissions with capped exponential backoff), report acknowledgement, and duplicate-safe acknowledgement-of-acknowledgement recovery.
 - Report receiver deduplication with a bounded 512-entry history; identical replay causes an ACK-of-ACK resend without applying the outcome twice.
 - Ordered report buffering in the ledger, plus a bounded unresolved-work expiry that degrades evidence without fabricating receiver-confirmed packet loss.
 - Per-peer durable nonce journal, exclusive process lock, synced counter-before-use, and fail-closed behavior on missing/corrupt/previously used state. A used session is single-use; restart requires fresh credentials and nonce journals on both peers.

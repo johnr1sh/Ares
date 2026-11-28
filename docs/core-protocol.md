@@ -52,7 +52,7 @@ The two ledgers remain independent. A session is classified OneWay only when one
 
 The ledger bounds pending receipts (hard maximum 4,096 per direction), requires increasing send sequence numbers, rejects unsolicited/duplicate reports, and buffers authenticated reports that arrive out of order. Buffered reports remain within the existing pending bound and are applied in original probe order, so loss and recovery thresholds cannot be reordered by network arrival. The integration must authenticate each report and enforce its session/direction binding before invoking the API. The reusable ledger crate itself does not perform cryptographic authentication.
 
-The native proof-of-concept runtime sends reports as ChaCha20-Poly1305-protected UDP datagrams, with keys derived by HKDF-SHA-256 from an out-of-band session PSK and separated by direction/message kind. It uses a bounded 256-entry report outbox, at most six transmissions with capped 100/200/400/800 ms retry backoff, and authenticated acknowledgement-of-acknowledgement (ACK-of-ACK). If an ACK-of-ACK is lost, retrying the original report causes the receiver to repeat its acknowledgement without applying the result twice. A bounded 512-entry receiver history supports duplicate suppression. Retry exhaustion is not proof of packet loss; unresolved sender work degrades rather than becoming a receiver-confirmed missing count.
+The native proof-of-concept runtime sends reports as ChaCha20-Poly1305-protected UDP datagrams, with keys derived by HKDF-SHA-256 from an out-of-band session PSK and separated by direction/message kind. It uses a bounded 256-entry report outbox, at most 24 transmissions with capped 100/200/400/800 ms retry backoff, and authenticated acknowledgement-of-acknowledgement (ACK-of-ACK). If an ACK-of-ACK is lost, retrying the original report causes the receiver to repeat its acknowledgement without applying the result twice. A bounded 512-entry receiver history supports duplicate suppression. Retry exhaustion is not proof of packet loss; unresolved sender work degrades rather than becoming a receiver-confirmed missing count.
 
 ## Session health
 
@@ -62,7 +62,7 @@ A session is bidirectionally healthy only when both direction records are Health
 
 - Production pairing/first-contact trust bootstrap and transcript-bound capability negotiation.
 - Production key rotation/revocation and a formal session-key lifecycle.
-- UDP report retransmission/ack-of-ack and stronger recovery semantics.
+- Extending the finite report retry budget or adding a negotiated resynchronization path for outages that exceed that budget.
 - QUIC/media transport evaluation, path selection and teardown.
 - Explicit reliable and deadline-bound delivery APIs.
 - Discovery, offline-LAN proof, NAT/firewall behavior and browser runtime.

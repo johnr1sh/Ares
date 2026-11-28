@@ -95,6 +95,10 @@ wait_for_state() {
   done
   echo "FAIL: $description; last state was:" >&2
   grep 'ARES_STATE' "$logfile" | tail -n 3 >&2 || true
+  echo "Endpoint A diagnostics:" >&2
+  tail -n 80 "$A_LOG" >&2 || true
+  echo "Endpoint B diagnostics:" >&2
+  tail -n 80 "$B_LOG" >&2 || true
   return 1
 }
 

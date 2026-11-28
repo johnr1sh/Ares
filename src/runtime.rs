@@ -54,7 +54,8 @@ const REPORT_ACKNOWLEDGED: u8 = 2;
 const DATAGRAM_HEADER_LEN: usize = 13;
 const MAX_PENDING_REPORTS: usize = 256;
 const MAX_SEEN_REPORTS: usize = 512;
-const REPORT_MAX_TRANSMISSIONS: u8 = 6;
+// Includes the first send. At the 800 ms ceiling, this retains reports for ~17 s.
+const REPORT_MAX_TRANSMISSIONS: u8 = 24;
 const REPORT_RETRY_BASE: Duration = Duration::from_millis(100);
 const REPORT_RETRY_MAX: Duration = Duration::from_millis(800);
 const REPORT_RETRY_TICK: Duration = Duration::from_millis(50);
@@ -560,6 +561,13 @@ async fn receive_loop(
     let mut report_inbox = ReportInbox::default();
     let mut retry_ticker = time::interval(REPORT_RETRY_TICK);
     retry_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let report_channel = ReportChannel {
+        socket: socket.as_ref(),
+        keys: keys.as_ref(),
+        nonce_sequence: &nonce_sequence,
+        config: config.as_ref(),
+        direction: outbound_direction,
+    };
     let deadline = time::sleep(config.observation_timeout);
     tokio::pin!(deadline);
     let mut buffer = [0_u8; MAX_UDP_PACKET];
@@ -607,16 +615,9 @@ async fn receive_loop(
                         pending.insert(frame.sequence);
                         while pending.remove(&expected) {
                             apply_observed_received(&delivery, inbound_direction, expected)?;
-                            queue_and_send_report(
-                                &mut report_outbox,
-                                &socket,
-                                &keys,
-                                &nonce_sequence,
-                                &config,
-                                outbound_direction,
-                                expected,
-                                REPORT_RECEIVED,
-                            ).await?;
+                            report_channel
+                                .queue(&mut report_outbox, expected, REPORT_RECEIVED)
+                                .await?;
                             expected = expected.saturating_add(1);
                             deadline.as_mut().reset(time::Instant::now() + config.observation_timeout);
                         }
@@ -633,13 +634,15 @@ async fn receive_loop(
                             REPORT_RECEIVED | REPORT_MISSING => {
                                 if let Some(previous) = report_inbox.status(frame.sequence) {
                                     if previous == status {
-                                        send_report(
-                                            &socket, &keys, &nonce_sequence, &config,
-                                            outbound_direction, frame.sequence,
-                                            REPORT_ACKNOWLEDGED,
-                                        ).await.unwrap_or_else(|error| {
-                                            eprintln!("ARES_REPORT_ACK_SEND_RETRY local={} error={error}", local_name(config.local_is_a));
-                                        });
+                                        report_channel
+                                            .send(frame.sequence, REPORT_ACKNOWLEDGED)
+                                            .await
+                                            .unwrap_or_else(|error| {
+                                                eprintln!(
+                                                    "ARES_REPORT_ACK_SEND_RETRY local={} error={error}",
+                                                    local_name(config.local_is_a)
+                                                );
+                                            });
                                     }
                                     continue;
                                 }
@@ -661,13 +664,15 @@ async fn receive_loop(
                                 match result {
                                     Ok(()) => {
                                         report_inbox.remember(frame.sequence, status);
-                                        send_report(
-                                            &socket, &keys, &nonce_sequence, &config,
-                                            outbound_direction, frame.sequence,
-                                            REPORT_ACKNOWLEDGED,
-                                        ).await.unwrap_or_else(|error| {
-                                            eprintln!("ARES_REPORT_ACK_SEND_RETRY local={} error={error}", local_name(config.local_is_a));
-                                        });
+                                        report_channel
+                                            .send(frame.sequence, REPORT_ACKNOWLEDGED)
+                                            .await
+                                            .unwrap_or_else(|error| {
+                                                eprintln!(
+                                                    "ARES_REPORT_ACK_SEND_RETRY local={} error={error}",
+                                                    local_name(config.local_is_a)
+                                                );
+                                            });
                                     }
                                     Err(crate::ReceiptError::UnknownOrAlreadyReported(_))
                                     | Err(crate::ReceiptError::ReportSequenceNotIncreasing { .. }) => {}
@@ -682,29 +687,15 @@ async fn receive_loop(
             }
             _ = &mut deadline => {
                 apply_observed_missing(&delivery, inbound_direction, expected)?;
-                queue_and_send_report(
-                    &mut report_outbox,
-                    &socket,
-                    &keys,
-                    &nonce_sequence,
-                    &config,
-                    outbound_direction,
-                    expected,
-                    REPORT_MISSING,
-                ).await?;
+                report_channel
+                    .queue(&mut report_outbox, expected, REPORT_MISSING)
+                    .await?;
                 expected = expected.saturating_add(1);
                 while pending.remove(&expected) {
                     apply_observed_received(&delivery, inbound_direction, expected)?;
-                    queue_and_send_report(
-                        &mut report_outbox,
-                        &socket,
-                        &keys,
-                        &nonce_sequence,
-                        &config,
-                        outbound_direction,
-                        expected,
-                        REPORT_RECEIVED,
-                    ).await?;
+                    report_channel
+                        .queue(&mut report_outbox, expected, REPORT_RECEIVED)
+                        .await?;
                     expected = expected.saturating_add(1);
                 }
                 deadline.as_mut().reset(time::Instant::now() + config.observation_timeout);
@@ -715,82 +706,73 @@ async fn receive_loop(
                     eprintln!("ARES_REPORT_RETRY_EXHAUSTED local={} count={expired}", local_name(config.local_is_a));
                 }
                 for (sequence, status) in retry {
-                    send_report(
-                        &socket, &keys, &nonce_sequence, &config,
-                        outbound_direction, sequence, status,
-                    ).await.unwrap_or_else(|error| {
-                        eprintln!("ARES_REPORT_RETRY_SEND_FAILED local={} sequence={sequence} error={error}", local_name(config.local_is_a));
-                    });
+                    report_channel
+                        .send(sequence, status)
+                        .await
+                        .unwrap_or_else(|error| {
+                            eprintln!(
+                                "ARES_REPORT_RETRY_SEND_FAILED local={} sequence={sequence} error={error}",
+                                local_name(config.local_is_a)
+                            );
+                        });
                 }
             }
         }
     }
 }
 
-async fn queue_and_send_report(
-    outbox: &mut ReportOutbox,
-    socket: &UdpSocket,
-    keys: &DirectionalKeys,
-    nonce_sequence: &Arc<Mutex<PersistentNonceSequence>>,
-    config: &PeerConfig,
+struct ReportChannel<'a> {
+    socket: &'a UdpSocket,
+    keys: &'a DirectionalKeys,
+    nonce_sequence: &'a Arc<Mutex<PersistentNonceSequence>>,
+    config: &'a PeerConfig,
     direction: Direction,
-    sequence: u64,
-    status: u8,
-) -> Result<()> {
-    if outbox.is_full() {
-        eprintln!(
-            "ARES_REPORT_OUTBOX_FULL local={} sequence={sequence}; dropping report without inferring remote loss",
-            local_name(config.local_is_a)
-        );
-        return Ok(());
-    }
-    outbox.insert(sequence, status, time::Instant::now())?;
-    if let Err(error) = send_report(
-        socket,
-        keys,
-        nonce_sequence,
-        config,
-        direction,
-        sequence,
-        status,
-    )
-    .await
-    {
-        eprintln!(
-            "ARES_REPORT_SEND_RETRY local={} sequence={sequence} error={error}",
-            local_name(config.local_is_a)
-        );
-    }
-    Ok(())
 }
 
-async fn send_report(
-    socket: &UdpSocket,
-    keys: &DirectionalKeys,
-    nonce_sequence: &Arc<Mutex<PersistentNonceSequence>>,
-    config: &PeerConfig,
-    direction: Direction,
-    sequence: u64,
-    status: u8,
-) -> Result<()> {
-    let frame = encode_frame(
-        MessageKind::Acknowledgement,
-        config.session_id,
-        sequence,
-        &[status],
-    )?;
-    let nonce = next_nonce(nonce_sequence)?;
-    let datagram = seal_frame(
-        &frame,
-        keys.get(direction, MessageKind::Acknowledgement),
-        &config.session_id,
-        nonce,
-    )?;
-    let sent = socket.send_to(&datagram, config.peer_addr).await?;
-    if sent != datagram.len() {
-        bail!("UDP receipt datagram was not sent atomically");
+impl ReportChannel<'_> {
+    async fn queue(
+        &self,
+        outbox: &mut ReportOutbox,
+        sequence: u64,
+        status: u8,
+    ) -> Result<()> {
+        if outbox.is_full() {
+            eprintln!(
+                "ARES_REPORT_OUTBOX_FULL local={} sequence={sequence}; dropping report without inferring remote loss",
+                local_name(self.config.local_is_a)
+            );
+            return Ok(());
+        }
+        outbox.insert(sequence, status, time::Instant::now())?;
+        if let Err(error) = self.send(sequence, status).await {
+            eprintln!(
+                "ARES_REPORT_SEND_RETRY local={} sequence={sequence} error={error}",
+                local_name(self.config.local_is_a)
+            );
+        }
+        Ok(())
     }
-    Ok(())
+
+    async fn send(&self, sequence: u64, status: u8) -> Result<()> {
+        let frame = encode_frame(
+            MessageKind::Acknowledgement,
+            self.config.session_id,
+            sequence,
+            &[status],
+        )?;
+        let nonce = next_nonce(self.nonce_sequence)?;
+        let datagram = seal_frame(
+            &frame,
+            self.keys.get(self.direction, MessageKind::Acknowledgement),
+            &self.config.session_id,
+            nonce,
+        )?;
+        let sent = self.socket.send_to(&datagram, self.config.peer_addr).await?;
+        if sent != datagram.len() {
+            bail!("UDP receipt datagram was not sent atomically");
+        }
+        Ok(())
+    }
 }
 
 fn next_nonce(sequence: &Arc<Mutex<PersistentNonceSequence>>) -> Result<[u8; 12]> {

@@ -14,11 +14,14 @@ Each process:
 - sends sequenced heartbeats and receiver reports as AEAD-protected UDP datagrams;
 - derives separate ChaCha20-Poly1305 keys for each direction and message kind
   from a unique, out-of-band 32-byte session PSK using HKDF-SHA-256;
+- uses one durable per-peer monotonic nonce counter across outbound message
+  kinds, persisted before use and protected by an exclusive process lock;
+- rejects exact authenticated datagram replays using one inbound replay window
+  across all message kinds, matching the peer's shared outbound nonce counter;
 - observes inbound heartbeats at the receiver and emits received/missing
-  reports over UDP in the reverse direction;
-- maintains independent A→B and B→A evidence.
+  reports over UDP in the reverse direction.
 
-UDP is intentional: TCP's acknowledgement traffic travels in the reverse
+UDP is intentional: TCP acknowledgement traffic travels in the reverse
 direction, so a one-way packet blackhole can stall both directions of a
 full-duplex TCP stream, even when two TCP connections are used.
 
@@ -31,16 +34,26 @@ files. The leaf certificate must contain the peer's DNS name (a or b) as a
 SAN and permit both clientAuth and serverAuth. Both peers must trust the same
 CA and pin the other peer's exact leaf SHA-256 fingerprint. Both peers must
 also receive the same unique 32-byte session key file and 16-byte session ID
-through a secure provisioning channel. Keep the key file private; do not pass key bytes
-on the process command line.
+through a secure provisioning channel. Each peer has a separate private
+nonce-state journal. Keep the key file and journal private; do not pass key
+bytes on the process command line.
 
-    ares-peer a 192.0.2.10:41001 192.0.2.11:41001 b ca.der a.der a-key.der <b-cert-sha256> <session-id-hex> <session-key.bin> <nonce-state>
+    ares-peer a 192.0.2.10:41001 192.0.2.11:41001 b ca.der a.der a-key.der <b-cert-sha256> <session-id-hex> <session-key.bin> a-nonce.state
     ares-peer b 192.0.2.11:41001 192.0.2.10:41001 a ca.der b.der b-key.der <a-cert-sha256> <same-session-id> <same-session-key-file> b-nonce.state
 
-Never reuse a session key with the same session ID for a restarted session:
-the per-direction, per-message-kind AEAD nonce space is monotonic within a
-session. The runtime does not yet implement a pairing protocol or automatic
-key rotation.
+### Process and session lifecycle
+
+A provisioned session is single-use. The nonce journal is locked against
+concurrent local processes and its counter is synced before each nonce is
+returned. Missing, corrupt, already-used, or concurrently locked state fails
+closed. After the first encrypted datagram, the same journal cannot be used
+again. A coordinated process restart requires both peers to be reprovisioned
+with a fresh PSK, fresh session ID, and new per-peer nonce journals. Never
+delete, reset, or copy a used nonce journal while reusing its PSK/session ID.
+
+This fail-closed policy prevents accidental nonce reuse and stale datagrams
+from a previous process lifetime from being treated as part of a new session.
+The runtime does not yet implement production pairing or negotiated rekey.
 
 ## Directional evidence semantics
 
@@ -56,9 +69,19 @@ key rotation.
 - A missing heartbeat means the scheduled application heartbeat was not
   observed before its deadline. It does not identify whether the cause was
   packet loss, congestion, a paused process, or a failed path.
-- Out-of-order and duplicate observations are rejected by the monotonic
-  sequence ledgers. The current prototype does not yet include a full UDP
-  retransmission/ack-of-ack protocol or a report reorder buffer.
+- Authenticated reports may arrive out of order. They are retained within the
+  sender's pending bound and applied only in original probe-sequence order.
+- The runtime keeps a bounded 256-entry report outbox. Each report is sent up
+  to 24 times (including the initial transmission) with 100/200/400/800 ms
+  capped exponential retry spacing. If the acknowledgement-of-acknowledgement
+  (ACK-of-ACK) is lost, the sender retries the original report and the receiver
+  repeats the ACK without applying the outcome twice. The receiver retains a
+  bounded 512-entry recent-report deduplication history.
+- Retry exhaustion is not proof of packet loss. Unconfirmed sender work is
+  eventually retired as Degraded rather than recorded as receiver-confirmed
+  missing. A prolonged outage can outlast the finite retry budget; a future
+  negotiated resynchronization protocol is still needed for guaranteed recovery
+  after arbitrarily long outages.
 - Directional evidence expires after three observation timeouts. Stale positive
   or negative evidence is shown as Degraded rather than asserted as current
   health/failure. Expiry and recovery are separate: a stale direction keeps a
@@ -74,22 +97,24 @@ selection, path migration, browser support, offline-LAN certification,
 certificate revocation, durable identity storage, production pairing, or a
 security audit.
 
-## Real packet-drop test
+## Automated validation
 
 On Linux with root privileges, iproute2, OpenSSL, and a built binary:
 
     cargo build --bin ares-peer
     sudo bash scripts/test-directional-packet-drop.sh
+    bash scripts/test-auth-negative.sh
 
-The script creates two network namespaces connected by a veth pair and starts
-two independent peers with mutually authenticated TLS and a fresh session
-PSK. It then performs A→B-only loss, restores that direction, performs B→A-only
-loss, restores it, blocks both directions, and finally restores both. It checks
-that the surviving direction is localized only when it has fresh positive
-evidence, that both-direction silence degrades stale claims, and that both peers
-recover after traffic resumes. The latest CI run passed these phases. A passing unit
-test or an application-level drop simulation is not a substitute for this
-experiment.
+The namespace harness uses two network namespaces connected by a veth pair and
+starts two independent peers. It exercises mirrored one-way loss, a
+bidirectional blackhole, recovery, random loss, delay/jitter, reordering,
+duplication, interface down/up, old-session restart refusal, and new-session
+reprovisioning. CI results for the expanded scenarios are tracked per commit;
+they are not a substitute for physical-device acceptance.
+
+The negative-authentication script checks wrong peer pins and mutually
+untrusted certificate chains. Unit tests check AEAD tampering, nonce-header
+tampering, and exact datagram replay rejection after authentication.
 
 For two physical devices and WAN-disconnected LAN validation, follow
 [the real-device LAN test](real-device-lan-test.md). That test remains NOT RUN
