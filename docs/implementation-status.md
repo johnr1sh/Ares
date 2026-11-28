@@ -14,12 +14,12 @@ Last updated: 2026-11-28.
 | Evidence freshness | Implemented | Three-observation-timeout expiry; stale evidence is Degraded; positive recovery has a separate confirmation latch |
 | Authentication gate | Implemented | Waits for inbound and outbound mutual TLS authentication without a Notify lost-wakeup race |
 | Packet-drop harness | Passed | Mirrored one-way impairments, total bidirectional blackhole ambiguity, and recovery using Linux namespaces/veth/tc netem |
-| CI | Previous run passed on `f09735a` | Format, shell syntax, LAN provisioning smoke test, Clippy, 56 unit tests, binary/docs builds, and the original directional packet-drop experiment passed (run `46131040798`). The new retry/replay/lifecycle changes are awaiting CI. |
+| CI | Passed on `d0862d6` | Format, shell syntax, LAN provisioning smoke, Clippy, 69 unit tests, native/docs builds, negative authentication tests, and expanded Linux namespace fault injection all passed (run `46151201125`). |
 
 ## Explicit limitations
 
 - The runtime is a heartbeat/reliability proof of concept, not a general application-data, audio, or video transport.
-- Report retransmission and ACK-of-ACK are implemented in the current development change but are not yet CI-verified. Reports use a bounded retry outbox and replay-safe receiver deduplication. When retries or queue capacity are exhausted, evidence degrades instead of becoming sender-inferred loss.
+- Report retransmission and ACK-of-ACK are CI-verified within a bounded profile: 256 outbox entries, 24 total transmissions with capped 100/200/400/800 ms backoff, and a 512-entry receiver deduplication history. This is finite delivery, not a guarantee across outages longer than the retry budget or arbitrarily large report gaps. When retry or queue limits are exhausted, evidence degrades instead of becoming sender-inferred loss.
 - A missed heartbeat is liveness evidence, not proof that a specific IP packet was dropped.
 - No discovery, NAT traversal, relay, path migration, browser runtime, persistent identity store, certificate revocation, automated key rotation, or dynamic session rekey. Each provisioned session is single-use; after either process has emitted an AEAD datagram, both peers must be reprovisioned with a new PSK, session ID, and nonce journals before restart.
 - Physical-device offline-LAN validation has **NOT RUN**. The namespace test does not establish compatibility with real Wi-Fi access points, client isolation, VLANs, device firewalls, or WAN-disconnected LANs.
@@ -55,16 +55,34 @@ This validates the tested Linux namespace topology and impairment profiles only.
 
 The receipt ledger tolerates authenticated receiver reports arriving out of order. It retains them in a bounded map keyed by probe sequence and applies outcomes in sequence order. The new runtime adds bounded report retransmission (24 total transmissions with ~17 s retention) and ACK-of-ACK; duplicate reports trigger another ACK without double application.
 
-The new regression coverage verifies that a later missing report cannot overtake an earlier success, that both outcomes are applied in original probe order once the gap closes, and that a duplicate buffered report is rejected without double-counting. This change has been committed for CI validation; do not treat it as validated until its workflow run passes.
+The regression coverage verifies that a later missing report cannot overtake an earlier success, that outcomes apply in original probe order once the gap closes, and that duplicate buffered reports are rejected without double-counting. These tests passed in the 69-test CI run recorded below.
 
 
 ## 2026-11-28 reliability and lifecycle work
 
-Implemented in the working tree for CI validation:
+Implemented and validated on commit `d0862d60f163bee19124c89d3e7691673a70505e`:
 
 - Bounded report retransmission (at most 24 transmissions with capped exponential backoff), report acknowledgement, and duplicate-safe acknowledgement-of-acknowledgement recovery.
 - Report receiver deduplication with a bounded 512-entry history; identical replay causes an ACK-of-ACK resend without applying the outcome twice.
 - Ordered report buffering in the ledger, plus a bounded unresolved-work expiry that degrades evidence without fabricating receiver-confirmed packet loss.
 - Per-peer durable nonce journal, exclusive process lock, synced counter-before-use, and fail-closed behavior on missing/corrupt/previously used state. A used session is single-use; restart requires fresh credentials and nonce journals on both peers.
-- Unit coverage for retry schedule/exhaustion, duplicate reports, tampered nonce header, exact certificate pin validation, and nonce journal lifecycle.
+- Unit coverage for retry schedule/exhaustion, duplicate reports, tampered ciphertext and nonce header, exact certificate pin validation, authenticated replay rejection, and nonce journal lifecycle.
 - CI negative authentication script covers a wrong peer fingerprint and mutually untrusted certificate chains. The Linux network harness adds mild random loss, latency/jitter, reordering, duplication, interface flap recovery, and coordinated restart/reprovision.
+
+
+## Verified CI snapshot (2026-11-28)
+
+Verified commit: `d0862d60f163bee19124c89d3e7691673a70505e`  
+GitHub Actions run: [`46151201125`](https://github.com/johnr1sh/Ares/actions/runs/46151201125) — both jobs passed.
+
+- Formatting, shell syntax, LAN credential provisioning smoke checks, and Clippy with warnings denied: passed.
+- Unit tests: **69 passed, 0 failed**.
+- Native binary and documentation builds: passed.
+- Negative authentication integration: wrong peer certificate pin and mutually untrusted certificate authorities prevented UDP session activation.
+- Datagram security unit tests: ciphertext tampering, nonce-header tampering, exact authenticated datagram replay, and per-direction/message-key separation: passed.
+- Nonce lifecycle tests: concurrent journal use, missing/corrupt journal refusal, and refusal to restart a used session: passed.
+- Linux namespace/veth fault injection: A→B-only drop localized at A; B→A-only drop localized at B while A conservatively downgraded stale reverse evidence; bidirectional blackhole remained Degraded at both peers; all three scenarios recovered after restoration.
+- Expanded impairment profile: random loss, delay/jitter, reordering and duplication maintained bidirectional health and recovered; interface down/up recovered.
+- Restart lifecycle: the used session was refused; fresh PSK, session ID, and per-peer nonce journals re-established a healthy session.
+
+This is evidence for the tested Linux namespace/veth topology and configured impairment durations only. The physical-device Wi-Fi/LAN test remains **NOT RUN**; AP client isolation, VLANs, physical firewalls, and WAN-disconnected LAN operation have not been validated. No WebRTC comparative reliability ratio is established.

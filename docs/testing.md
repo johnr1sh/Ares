@@ -25,7 +25,7 @@ The Rust tests cover:
 
 The repository CI runs formatting, Clippy with warnings denied, and all-target/all-feature tests. A commit is not considered validated until the corresponding Actions run is green.
 
-## Verified CI snapshot (2026-11-27)
+## Historical CI snapshot (2026-11-27)
 
 Verified commit: `c02e6d0d855fa7481537ac2096726bff7c510714`  
 GitHub Actions run: [`46019191067`](https://github.com/johnr1sh/Ares/actions/runs/46019191067) (both jobs passed)
@@ -45,7 +45,7 @@ This validates one controlled Linux namespace/veth topology and these specific i
 ## Required two-peer acceptance tests
 
 1. **Passed in CI:** two peers mutually authenticate with test CA certificates, exact SHA-256 peer pins, and a session PSK.
-2. **Partial:** positive identity validation is exercised; explicit wrong-pin and untrusted-certificate negative tests remain.
+2. **Passed in CI:** exact peer pins are validated; wrong-pin and mutually untrusted-certificate negative tests reject the session.
 3. **Passed in CI:** both directions reach a receiver-confirmed healthy baseline.
 4. **Passed in CI:** blocking only A_TO_B yields ONE_WAY at A and identifies A_TO_B as failed.
 5. **Passed in CI:** mirrored B_TO_A impairment; B reports B→A Failed/A→B Healthy while A conservatively reports Degraded because its reverse receipt path is blocked.
@@ -53,8 +53,8 @@ This validates one controlled Linux namespace/veth topology and these specific i
 7. **Partially covered:** a TLS-authenticated session does not become healthy until receiver-observed UDP heartbeats and receipts arrive.
 8. **NOT RUN:** internet loss while LAN remains available on physical devices. Provisioning and run scripts are provided in `docs/real-device-lan-test.md`.
 9. **NOT RUN:** Wi-Fi client isolation, VLAN, or firewall topology validation on physical devices.
-10. Not yet run: process restart and long-duration retry/recovery budgets.
-11. **Partially covered:** frame bounds, replay bookkeeping, and AEAD tamper/session-binding checks are unit-tested; parser fuzzing remains.
+10. **Partially passed:** used-session restart is refused and a fresh session successfully reconnects in CI; long-duration soak and retry/recovery budgets remain outstanding.
+11. **Partially covered:** frame bounds, replay bookkeeping, authenticated datagram replay rejection, and AEAD tamper/session-binding checks are unit-tested; parser fuzzing remains.
 12. **Partially covered:** runtime logs avoid payloads and key bytes; a broader diagnostics/privacy audit remains.
 
 ## Physical-device offline-LAN test
@@ -97,4 +97,20 @@ The current development change adds coverage for bounded report retransmission a
 
 The CI-only negative authentication script starts real native peers and verifies that an incorrect peer fingerprint and mutually untrusted certificate chains do not activate a UDP session. The expanded Linux namespace harness adds random loss, delay/jitter, packet reordering, duplication, interface down/up recovery, old-session restart refusal, and successful reconnection after reprovisioning both endpoints with a new PSK, session ID, and nonce journals.
 
-These additions remain pending the CI run associated with their source commit. A passing unit test is not a substitute for physical-device LAN validation. The latter remains NOT RUN.
+These additions passed in CI run 46151201125 on commit d0862d60f163bee19124c89d3e7691673a70505e. A passing namespace test is not a substitute for physical-device LAN validation. The latter remains NOT RUN.
+
+
+## Verified CI snapshot (2026-11-28)
+
+Verified commit: `d0862d60f163bee19124c89d3e7691673a70505e`  
+GitHub Actions run: [`46151201125`](https://github.com/johnr1sh/Ares/actions/runs/46151201125) (both jobs passed).
+
+- Format, shell syntax, provisioning smoke checks, Clippy with warnings denied, native build, and documentation build: passed.
+- Unit tests: **69 passed, 0 failed**.
+- Negative TLS/pin integration: wrong peer fingerprint and mutually untrusted certificate chains blocked UDP session activation.
+- Replay/integrity unit tests: ciphertext tamper, nonce-header tamper, exact replay rejection after AEAD authentication, and directional key separation passed.
+- Nonce journal tests: process lock, missing/corrupt-state refusal, and used-session restart refusal passed.
+- Packet-drop experiment: both mirrored one-way impairments localized at the detecting endpoint; stale reverse evidence was downgraded conservatively; simultaneous bidirectional blackhole stayed Degraded at both peers; each impairment recovered after restoration.
+- Extended network experiment: 2% random loss, 30 ms delay with 10 ms variation, 5% reordering, 1% duplication, interface down/up, and restart/reprovision scenarios all passed. The test used Linux namespaces and a veth pair, not physical Wi-Fi devices.
+
+Physical offline-LAN, AP isolation, VLAN/firewall, sleep/wake, multi-minute/hour soak, broad MTU/IPv6/NAT, and WebRTC baseline testing remain open.
