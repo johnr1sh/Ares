@@ -552,10 +552,10 @@ async fn receive_loop(
         .last_observed_sequence()
         .saturating_add(1);
     let mut pending = BTreeSet::new();
-    // Replay state is per authenticated incoming key/message kind. It is
-    // advanced only after AEAD and session binding both succeed.
-    let mut probe_replay = ReplayWindow::new();
-    let mut acknowledgement_replay = ReplayWindow::new();
+    // The sender uses one nonce counter across all outbound message kinds,
+    // so the receiver must use one replay window across all authenticated
+    // incoming kinds as well. Advance it only after AEAD and session binding.
+    let mut inbound_replay = ReplayWindow::new();
     let mut report_outbox = ReportOutbox::default();
     let mut report_inbox = ReportInbox::default();
     let mut retry_ticker = time::interval(REPORT_RETRY_TICK);
@@ -591,12 +591,9 @@ async fn receive_loop(
                     Ok(counter) => counter,
                     Err(_) => continue,
                 };
-                let replay_result = match frame.kind {
-                    MessageKind::Probe => probe_replay.accept(nonce_counter),
-                    MessageKind::Acknowledgement => acknowledgement_replay.accept(nonce_counter),
-                    MessageKind::Data => continue,
-                };
-                if replay_result.is_err() {
+                if frame.kind == MessageKind::Data
+                    || inbound_replay.accept(nonce_counter).is_err()
+                {
                     continue;
                 }
                 match frame.kind {
@@ -1192,6 +1189,17 @@ mod tests {
         tampered[last] ^= 1;
         assert!(open_datagram(&tampered, &key, &session_id).is_err());
         assert_eq!(replay.highest_seen(), Some(100));
+    }
+
+    #[test]
+    fn one_replay_window_handles_interleaved_probe_and_report_nonces() {
+        let mut replay = ReplayWindow::new();
+
+        // The nonce counter is shared by Probe and Acknowledgement frames.
+        assert!(replay.accept(100).is_ok()); // Probe
+        assert!(replay.accept(102).is_ok()); // Acknowledgement
+        assert!(replay.accept(101).is_ok()); // reordered Probe
+        assert!(replay.accept(102).is_err()); // replayed Acknowledgement
     }
 
     #[test]

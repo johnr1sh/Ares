@@ -28,8 +28,9 @@ pub struct PersistentNonceSequence {
 }
 
 impl PersistentNonceSequence {
-    /// Create a zero-valued nonce journal during one-time provisioning.
+    /// Create a zero-valued nonce journal for unit tests and one-time provisioning.
     /// Never use this to reset an existing session's nonce state.
+    #[cfg(test)]
     pub fn initialize(path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
         let mut options = OpenOptions::new();
