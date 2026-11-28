@@ -7,7 +7,7 @@
 
 use crate::{Direction, DirectionHealth, DirectionState, SessionHealth, SessionState};
 use core::fmt;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Hard ceiling for unconfirmed delivery records in one direction.
 pub const MAX_PENDING_RECEIPTS: usize = 4096;
@@ -100,7 +100,8 @@ pub struct DeliveryLedger {
     policy: ReceiptPolicy,
     pending: VecDeque<u64>,
     last_sequence: Option<u64>,
-    last_reported_sequence: Option<u64>,
+    buffered_reports: BTreeMap<u64, bool>,
+    unconfirmed_gap: bool,
     last_observed_sequence: u64,
     state: DirectionState,
     confirmed_received: u64,
@@ -133,7 +134,8 @@ impl DeliveryLedger {
             policy,
             pending: VecDeque::with_capacity(policy.max_pending),
             last_sequence: None,
-            last_reported_sequence: None,
+            buffered_reports: BTreeMap::new(),
+            unconfirmed_gap: false,
             last_observed_sequence: 0,
             state: DirectionState::Unknown,
             confirmed_received: 0,
@@ -248,77 +250,118 @@ impl DeliveryLedger {
     }
 
     /// Apply an authenticated receiver report confirming delivery.
+    ///
+    /// Reports may arrive out of order. They are buffered within the existing
+    /// pending limit and applied only when all earlier sequences are resolved.
     pub fn record_remote_received(&mut self, sequence: u64) -> Result<(), ReceiptError> {
-        self.remove_pending(sequence)?;
-        self.confirmed_received = self.confirmed_received.saturating_add(1);
-        self.consecutive_missing = 0;
-
-        match self.state {
-            DirectionState::Failed | DirectionState::Recovering => {
-                self.state = DirectionState::Recovering;
-                self.recovery_successes = self.recovery_successes.saturating_add(1);
-                if self.recovery_successes >= self.policy.recovery_successes {
-                    self.state = DirectionState::Healthy;
-                    self.recovery_successes = 0;
-                }
-            }
-            DirectionState::Closed => return Err(ReceiptError::Closed),
-            _ => {
-                self.state = DirectionState::Healthy;
-                self.recovery_successes = 0;
-            }
-        }
-        Ok(())
+        self.record_remote_report(sequence, true)
     }
 
     /// Apply an authenticated receiver report that this sequence was not
     /// received before the receiver's declared observation deadline.
-    ///
-    /// Do not call this because an ACK timed out locally: only the receiver
-    /// can attest that it did not observe the sequence.
     pub fn record_remote_missing(&mut self, sequence: u64) -> Result<(), ReceiptError> {
-        self.remove_pending(sequence)?;
-        let recovery_was_in_progress = self.state == DirectionState::Recovering;
-        self.confirmed_missing = self.confirmed_missing.saturating_add(1);
-        self.consecutive_missing = self.consecutive_missing.saturating_add(1);
-        self.recovery_successes = 0;
+        self.record_remote_report(sequence, false)
+    }
 
-        if recovery_was_in_progress || self.consecutive_missing >= self.policy.failed_after_missing
-        {
-            self.state = DirectionState::Failed;
-        } else if self.consecutive_missing >= self.policy.degraded_after_missing {
-            self.state = DirectionState::Degraded;
+    fn record_remote_report(
+        &mut self,
+        sequence: u64,
+        received: bool,
+    ) -> Result<(), ReceiptError> {
+        if self.state == DirectionState::Closed {
+            return Err(ReceiptError::Closed);
+        }
+        if !self.pending.contains(&sequence) || self.buffered_reports.contains_key(&sequence) {
+            return Err(ReceiptError::UnknownOrAlreadyReported(sequence));
+        }
+
+        self.buffered_reports.insert(sequence, received);
+        while let Some(next) = self.pending.front().copied() {
+            let Some(was_received) = self.buffered_reports.remove(&next) else {
+                break;
+            };
+            let _ = self.pending.pop_front();
+            self.apply_ordered_report(was_received);
         }
         Ok(())
+    }
+
+    fn apply_ordered_report(&mut self, received: bool) {
+        if received {
+            self.confirmed_received = self.confirmed_received.saturating_add(1);
+            self.consecutive_missing = 0;
+            if self.unconfirmed_gap {
+                self.recovery_successes = self.recovery_successes.saturating_add(1);
+                if self.recovery_successes >= self.policy.recovery_successes {
+                    self.unconfirmed_gap = false;
+                    self.state = DirectionState::Healthy;
+                    self.recovery_successes = 0;
+                } else {
+                    self.state = DirectionState::Degraded;
+                }
+                return;
+            }
+
+            match self.state {
+                DirectionState::Failed | DirectionState::Recovering => {
+                    self.state = DirectionState::Recovering;
+                    self.recovery_successes = self.recovery_successes.saturating_add(1);
+                    if self.recovery_successes >= self.policy.recovery_successes {
+                        self.state = DirectionState::Healthy;
+                        self.recovery_successes = 0;
+                    }
+                }
+                DirectionState::Closed => {}
+                _ => {
+                    self.state = DirectionState::Healthy;
+                    self.recovery_successes = 0;
+                }
+            }
+        } else {
+            self.confirmed_missing = self.confirmed_missing.saturating_add(1);
+            self.consecutive_missing = self.consecutive_missing.saturating_add(1);
+            self.recovery_successes = 0;
+            if self.consecutive_missing >= self.policy.failed_after_missing {
+                self.state = DirectionState::Failed;
+            } else if self.consecutive_missing >= self.policy.degraded_after_missing {
+                self.state = DirectionState::Degraded;
+            }
+        }
+    }
+
+    /// Retire the oldest submission after its receiver report exhausted the
+    /// bounded retry lifetime. This is unresolved evidence, never a missing
+    /// packet assertion. The gap requires multiple later positive reports
+    /// before this direction can become Healthy again.
+    pub fn expire_oldest_unconfirmed(&mut self) -> Option<u64> {
+        if self.state == DirectionState::Closed {
+            return None;
+        }
+        let sequence = self.pending.pop_front()?;
+        self.buffered_reports.remove(&sequence);
+        self.unconfirmed_gap = true;
+        self.recovery_successes = 0;
+        if self.state != DirectionState::Failed {
+            self.state = DirectionState::Degraded;
+        }
+
+        while let Some(next) = self.pending.front().copied() {
+            let Some(received) = self.buffered_reports.remove(&next) else {
+                break;
+            };
+            let _ = self.pending.pop_front();
+            self.apply_ordered_report(received);
+        }
+        Some(sequence)
     }
 
     /// Permanently close the ledger and release pending state.
     pub fn close(&mut self) {
         self.pending.clear();
+        self.buffered_reports.clear();
+        self.unconfirmed_gap = false;
         self.state = DirectionState::Closed;
         self.recovery_successes = 0;
-    }
-
-    fn remove_pending(&mut self, sequence: u64) -> Result<(), ReceiptError> {
-        if self.state == DirectionState::Closed {
-            return Err(ReceiptError::Closed);
-        }
-        if let Some(previous) = self.last_reported_sequence {
-            if sequence <= previous {
-                return Err(ReceiptError::ReportSequenceNotIncreasing {
-                    previous,
-                    next: sequence,
-                });
-            }
-        }
-        let position = self
-            .pending
-            .iter()
-            .position(|pending| *pending == sequence)
-            .ok_or(ReceiptError::UnknownOrAlreadyReported(sequence))?;
-        let _ = self.pending.remove(position);
-        self.last_reported_sequence = Some(sequence);
-        Ok(())
     }
 }
 
@@ -471,18 +514,55 @@ mod tests {
     }
 
     #[test]
-    fn receiver_reports_must_be_applied_in_sequence_order() {
+    fn reordered_receiver_reports_are_buffered_and_applied_in_sequence_order() {
+        let mut ledger = DeliveryLedger::new(policy()).unwrap();
+        ledger.record_sent(1).unwrap();
+        ledger.record_sent(2).unwrap();
+
+        ledger.record_remote_missing(2).unwrap();
+        assert_eq!(ledger.pending_count(), 2);
+        assert_eq!(ledger.confirmed_missing(), 0);
+        assert_eq!(ledger.state(), DirectionState::Starting);
+
+        ledger.record_remote_received(1).unwrap();
+        assert_eq!(ledger.pending_count(), 0);
+        assert_eq!(ledger.confirmed_received(), 1);
+        assert_eq!(ledger.confirmed_missing(), 1);
+        assert_eq!(ledger.state(), DirectionState::Degraded);
+    }
+
+    #[test]
+    fn duplicate_buffered_report_is_rejected_without_double_counting() {
+        let mut ledger = DeliveryLedger::new(policy()).unwrap();
+        ledger.record_sent(1).unwrap();
+        ledger.record_sent(2).unwrap();
+        ledger.record_remote_missing(2).unwrap();
+        assert_eq!(
+            ledger.record_remote_missing(2),
+            Err(ReceiptError::UnknownOrAlreadyReported(2))
+        );
+        ledger.record_remote_received(1).unwrap();
+        assert_eq!(ledger.confirmed_missing(), 1);
+        assert_eq!(ledger.confirmed_received(), 1);
+    }
+
+    #[test]
+    fn expiring_unconfirmed_head_degrades_and_requires_confirmed_recovery() {
         let mut ledger = DeliveryLedger::new(policy()).unwrap();
         ledger.record_sent(1).unwrap();
         ledger.record_sent(2).unwrap();
         ledger.record_remote_received(2).unwrap();
-        assert_eq!(
-            ledger.record_remote_missing(1),
-            Err(ReceiptError::ReportSequenceNotIncreasing {
-                previous: 2,
-                next: 1
-            })
-        );
+        assert_eq!(ledger.confirmed_received(), 0);
+
+        assert_eq!(ledger.expire_oldest_unconfirmed(), Some(1));
+        assert_eq!(ledger.pending_count(), 0);
+        assert_eq!(ledger.confirmed_received(), 1);
+        assert_eq!(ledger.confirmed_missing(), 0);
+        assert_eq!(ledger.state(), DirectionState::Degraded);
+
+        ledger.record_sent(3).unwrap();
+        ledger.record_remote_received(3).unwrap();
+        assert_eq!(ledger.state(), DirectionState::Healthy);
     }
 
     #[test]

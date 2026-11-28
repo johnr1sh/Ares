@@ -43,6 +43,7 @@ for peer in a b; do
   cp "$WORK/$peer.der" "$OUT/$peer/$peer.der"
   cp "$WORK/$peer-key.der" "$OUT/$peer/$peer-key.der"
   cp "$WORK/session.key" "$OUT/$peer/session.key"
+  printf 'ARSN\0\0\0\0\0\0\0\0\377\377\377\377\377\377\377\377' > "$OUT/$peer/nonce.state"
   printf '%s\n' "$SESSION_ID" > "$OUT/$peer/session.id"
 done
 printf '%s\n' "$B_PIN" > "$OUT/a/peer.pin"
@@ -58,4 +59,5 @@ echo "Session ID: $SESSION_ID"
 echo
 echo "Securely copy only $OUT/a to device A and $OUT/b to device B."
 echo "Do not send either private key or session.key over an untrusted channel."
+echo "Keep nonce.state permanently with its peer bundle; never delete or reset it while reusing the same session key."
 echo "Do not commit these generated files to source control."

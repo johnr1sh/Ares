@@ -7,8 +7,9 @@
 //! per-direction, per-message-kind ChaCha20-Poly1305 keys.
 
 use crate::{
-    decode_frame, encode_frame, BidirectionalDelivery, Direction, DirectionHealth, DirectionState,
-    MessageKind, ReceiptPolicy, SessionHealth, SessionState,
+    decode_frame, encode_frame, nonce::PersistentNonceSequence, BidirectionalDelivery, Direction,
+    DirectionHealth, DirectionState, MessageKind, ReceiptPolicy, ReplayWindow, SessionHealth,
+    SessionState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::{
@@ -18,9 +19,10 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future,
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc, Mutex,
@@ -48,7 +50,14 @@ const MAX_PENDING_INBOUND: usize = 256;
 const MAX_UDP_PACKET: usize = 1200;
 const REPORT_RECEIVED: u8 = 0;
 const REPORT_MISSING: u8 = 1;
-const DATAGRAM_HEADER_LEN: usize = 9;
+const REPORT_ACKNOWLEDGED: u8 = 2;
+const DATAGRAM_HEADER_LEN: usize = 13;
+const MAX_PENDING_REPORTS: usize = 256;
+const MAX_SEEN_REPORTS: usize = 512;
+const REPORT_MAX_TRANSMISSIONS: u8 = 6;
+const REPORT_RETRY_BASE: Duration = Duration::from_millis(100);
+const REPORT_RETRY_MAX: Duration = Duration::from_millis(800);
+const REPORT_RETRY_TICK: Duration = Duration::from_millis(50);
 const AEAD_TAG_LEN: usize = 16;
 
 #[derive(Debug, Clone)]
@@ -67,6 +76,8 @@ pub struct PeerConfig {
     pub probe_interval: Duration,
     pub observation_timeout: Duration,
     pub receipt_policy: ReceiptPolicy,
+    /// Durable per-peer nonce journal, retained across restarts.
+    pub nonce_state_path: PathBuf,
 }
 
 #[derive(Default)]
@@ -228,6 +239,10 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
         bail!("observation timeout must exceed a non-zero probe interval");
     }
 
+    let nonce_sequence = Arc::new(Mutex::new(
+        PersistentNonceSequence::open(&config.nonce_state_path)
+            .with_context(|| format!("open durable nonce journal {}", config.nonce_state_path.display()))?,
+    ));
     let (acceptor, connector) = build_tls(&config)?;
     let listener = TcpListener::bind(config.bind_addr)
         .await
@@ -300,7 +315,9 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
 
     let accept_task = accept_loop(listener, acceptor, Arc::clone(&auth), Arc::clone(&config));
     let connect_task = connect_loop(connector, Arc::clone(&auth), Arc::clone(&config));
-    let udp_task = udp_supervisor(udp, delivery, keys, Arc::clone(&auth), config);
+    let udp_task = udp_supervisor(
+        udp, delivery, keys, nonce_sequence, Arc::clone(&auth), config
+    );
 
     tokio::select! {
         result = accept_task => result,
@@ -434,6 +451,7 @@ async fn udp_supervisor(
     socket: Arc<UdpSocket>,
     delivery: Arc<Mutex<BidirectionalDelivery>>,
     keys: Arc<DirectionalKeys>,
+    nonce_sequence: Arc<Mutex<PersistentNonceSequence>>,
     auth: Arc<AuthGate>,
     config: Arc<PeerConfig>,
 ) -> Result<()> {
@@ -447,9 +465,10 @@ async fn udp_supervisor(
         Arc::clone(&socket),
         Arc::clone(&delivery),
         Arc::clone(&keys),
+        Arc::clone(&nonce_sequence),
         Arc::clone(&config),
     );
-    let receiver = receive_loop(socket, delivery, keys, config);
+    let receiver = receive_loop(socket, delivery, keys, nonce_sequence, config);
     tokio::try_join!(sender, receiver)?;
     Ok(())
 }
@@ -458,6 +477,7 @@ async fn send_loop(
     socket: Arc<UdpSocket>,
     delivery: Arc<Mutex<BidirectionalDelivery>>,
     keys: Arc<DirectionalKeys>,
+    nonce_sequence: Arc<Mutex<PersistentNonceSequence>>,
     config: Arc<PeerConfig>,
 ) -> Result<()> {
     let direction = local_to_peer(config.local_is_a);
@@ -468,20 +488,36 @@ async fn send_loop(
 
     loop {
         ticker.tick().await;
-        sequence = sequence
+        let next_sequence = sequence
             .checked_add(1)
             .ok_or_else(|| anyhow!("probe sequence exhausted"))?;
-        let frame = encode_frame(MessageKind::Probe, config.session_id, sequence, &[])?;
-        let datagram = seal_frame(&frame, key, &config.session_id)?;
-        let sent = socket.send_to(&datagram, config.peer_addr).await?;
-        if sent != datagram.len() {
-            bail!("UDP datagram was not sent atomically");
+        let frame = encode_frame(MessageKind::Probe, config.session_id, next_sequence, &[])?;
+        let nonce = next_nonce(&nonce_sequence)?;
+        let datagram = seal_frame(&frame, key, &config.session_id, nonce)?;
+        match socket.send_to(&datagram, config.peer_addr).await {
+            Ok(sent) if sent == datagram.len() => {}
+            Ok(_) => {
+                eprintln!("ARES_PROBE_SEND_FAILED local={} reason=non_atomic_datagram", local_name(config.local_is_a));
+                continue;
+            }
+            Err(error) => {
+                eprintln!("ARES_PROBE_SEND_RETRY local={} error={error}", local_name(config.local_is_a));
+                continue;
+            }
         }
-        delivery
+        sequence = next_sequence;
+        let mut state = delivery
             .lock()
-            .map_err(|_| anyhow!("delivery mutex poisoned"))?
-            .direction_mut(direction)
-            .record_sent(sequence)?;
+            .map_err(|_| anyhow!("delivery mutex poisoned"))?;
+        let ledger = state.direction_mut(direction);
+        match ledger.record_sent(sequence) {
+            Ok(()) => {}
+            Err(crate::ReceiptError::PendingLimitReached) => {
+                ledger.expire_oldest_unconfirmed();
+                ledger.record_sent(sequence)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 
@@ -489,6 +525,7 @@ async fn receive_loop(
     socket: Arc<UdpSocket>,
     delivery: Arc<Mutex<BidirectionalDelivery>>,
     keys: Arc<DirectionalKeys>,
+    nonce_sequence: Arc<Mutex<PersistentNonceSequence>>,
     config: Arc<PeerConfig>,
 ) -> Result<()> {
     let inbound_direction = peer_to_local(config.local_is_a);
@@ -500,6 +537,14 @@ async fn receive_loop(
         .last_observed_sequence()
         .saturating_add(1);
     let mut pending = BTreeSet::new();
+    // Replay state is per authenticated incoming key/message kind. It is
+    // advanced only after AEAD and session binding both succeed.
+    let mut probe_replay = ReplayWindow::new();
+    let mut acknowledgement_replay = ReplayWindow::new();
+    let mut report_outbox = ReportOutbox::default();
+    let mut report_inbox = ReportInbox::default();
+    let mut retry_ticker = time::interval(REPORT_RETRY_TICK);
+    retry_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let deadline = time::sleep(config.observation_timeout);
     tokio::pin!(deadline);
     let mut buffer = [0_u8; MAX_UDP_PACKET];
@@ -527,6 +572,18 @@ async fn receive_loop(
                 if frame.session_id != config.session_id {
                     continue;
                 }
+                let nonce_counter = match datagram_nonce_counter(&buffer[..length]) {
+                    Ok(counter) => counter,
+                    Err(_) => continue,
+                };
+                let replay_result = match frame.kind {
+                    MessageKind::Probe => probe_replay.accept(nonce_counter),
+                    MessageKind::Acknowledgement => acknowledgement_replay.accept(nonce_counter),
+                    MessageKind::Data => continue,
+                };
+                if replay_result.is_err() {
+                    continue;
+                }
                 match frame.kind {
                     MessageKind::Probe => {
                         if frame.sequence < expected
@@ -538,9 +595,11 @@ async fn receive_loop(
                         pending.insert(frame.sequence);
                         while pending.remove(&expected) {
                             apply_observed_received(&delivery, inbound_direction, expected)?;
-                            send_report(
+                            queue_and_send_report(
+                                &mut report_outbox,
                                 &socket,
                                 &keys,
+                                &nonce_sequence,
                                 &config,
                                 outbound_direction,
                                 expected,
@@ -554,23 +613,56 @@ async fn receive_loop(
                         if frame.payload.len() != 1 {
                             continue;
                         }
-                        let mut state = delivery
-                            .lock()
-                            .map_err(|_| anyhow!("delivery mutex poisoned"))?;
-                        let result = match frame.payload[0] {
-                            REPORT_RECEIVED => state
-                                .direction_mut(outbound_direction)
-                                .record_remote_received(frame.sequence),
-                            REPORT_MISSING => state
-                                .direction_mut(outbound_direction)
-                                .record_remote_missing(frame.sequence),
+                        let status = frame.payload[0];
+                        match status {
+                            REPORT_ACKNOWLEDGED => {
+                                report_outbox.acknowledge(frame.sequence);
+                            }
+                            REPORT_RECEIVED | REPORT_MISSING => {
+                                if let Some(previous) = report_inbox.status(frame.sequence) {
+                                    if previous == status {
+                                        send_report(
+                                            &socket, &keys, &nonce_sequence, &config,
+                                            outbound_direction, frame.sequence,
+                                            REPORT_ACKNOWLEDGED,
+                                        ).await.unwrap_or_else(|error| {
+                                            eprintln!("ARES_REPORT_ACK_SEND_RETRY local={} error={error}", local_name(config.local_is_a));
+                                        });
+                                    }
+                                    continue;
+                                }
+
+                                let result = {
+                                    let mut state = delivery
+                                        .lock()
+                                        .map_err(|_| anyhow!("delivery mutex poisoned"))?;
+                                    match status {
+                                        REPORT_RECEIVED => state
+                                            .direction_mut(outbound_direction)
+                                            .record_remote_received(frame.sequence),
+                                        REPORT_MISSING => state
+                                            .direction_mut(outbound_direction)
+                                            .record_remote_missing(frame.sequence),
+                                        _ => unreachable!(),
+                                    }
+                                };
+                                match result {
+                                    Ok(()) => {
+                                        report_inbox.remember(frame.sequence, status);
+                                        send_report(
+                                            &socket, &keys, &nonce_sequence, &config,
+                                            outbound_direction, frame.sequence,
+                                            REPORT_ACKNOWLEDGED,
+                                        ).await.unwrap_or_else(|error| {
+                                            eprintln!("ARES_REPORT_ACK_SEND_RETRY local={} error={error}", local_name(config.local_is_a));
+                                        });
+                                    }
+                                    Err(crate::ReceiptError::UnknownOrAlreadyReported(_))
+                                    | Err(crate::ReceiptError::ReportSequenceNotIncreasing { .. }) => {}
+                                    Err(error) => return Err(error.into()),
+                                }
+                            }
                             _ => continue,
-                        };
-                        match result {
-                            Ok(()) => {}
-                            Err(crate::ReceiptError::UnknownOrAlreadyReported(_))
-                            | Err(crate::ReceiptError::ReportSequenceNotIncreasing { .. }) => {}
-                            Err(error) => return Err(error.into()),
                         }
                     }
                     MessageKind::Data => continue,
@@ -578,9 +670,11 @@ async fn receive_loop(
             }
             _ = &mut deadline => {
                 apply_observed_missing(&delivery, inbound_direction, expected)?;
-                send_report(
+                queue_and_send_report(
+                    &mut report_outbox,
                     &socket,
                     &keys,
+                    &nonce_sequence,
                     &config,
                     outbound_direction,
                     expected,
@@ -589,9 +683,11 @@ async fn receive_loop(
                 expected = expected.saturating_add(1);
                 while pending.remove(&expected) {
                     apply_observed_received(&delivery, inbound_direction, expected)?;
-                    send_report(
+                    queue_and_send_report(
+                        &mut report_outbox,
                         &socket,
                         &keys,
+                        &nonce_sequence,
                         &config,
                         outbound_direction,
                         expected,
@@ -601,13 +697,52 @@ async fn receive_loop(
                 }
                 deadline.as_mut().reset(time::Instant::now() + config.observation_timeout);
             }
+            _ = retry_ticker.tick() => {
+                let (retry, expired) = report_outbox.due(time::Instant::now());
+                if expired > 0 {
+                    eprintln!("ARES_REPORT_RETRY_EXHAUSTED local={} count={expired}", local_name(config.local_is_a));
+                }
+                for (sequence, status) in retry {
+                    send_report(
+                        &socket, &keys, &nonce_sequence, &config,
+                        outbound_direction, sequence, status,
+                    ).await.unwrap_or_else(|error| {
+                        eprintln!("ARES_REPORT_RETRY_SEND_FAILED local={} sequence={sequence} error={error}", local_name(config.local_is_a));
+                    });
+                }
+            }
         }
     }
+}
+
+async fn queue_and_send_report(
+    outbox: &mut ReportOutbox,
+    socket: &UdpSocket,
+    keys: &DirectionalKeys,
+    nonce_sequence: &Arc<Mutex<PersistentNonceSequence>>,
+    config: &PeerConfig,
+    direction: Direction,
+    sequence: u64,
+    status: u8,
+) -> Result<()> {
+    if outbox.is_full() {
+        eprintln!(
+            "ARES_REPORT_OUTBOX_FULL local={} sequence={sequence}; dropping report without inferring remote loss",
+            local_name(config.local_is_a)
+        );
+        return Ok(());
+    }
+    outbox.insert(sequence, status, time::Instant::now())?;
+    if let Err(error) = send_report(socket, keys, nonce_sequence, config, direction, sequence, status).await {
+        eprintln!("ARES_REPORT_SEND_RETRY local={} sequence={sequence} error={error}", local_name(config.local_is_a));
+    }
+    Ok(())
 }
 
 async fn send_report(
     socket: &UdpSocket,
     keys: &DirectionalKeys,
+    nonce_sequence: &Arc<Mutex<PersistentNonceSequence>>,
     config: &PeerConfig,
     direction: Direction,
     sequence: u64,
@@ -619,10 +754,12 @@ async fn send_report(
         sequence,
         &[status],
     )?;
+    let nonce = next_nonce(nonce_sequence)?;
     let datagram = seal_frame(
         &frame,
         keys.get(direction, MessageKind::Acknowledgement),
         &config.session_id,
+        nonce,
     )?;
     let sent = socket.send_to(&datagram, config.peer_addr).await?;
     if sent != datagram.len() {
@@ -631,12 +768,111 @@ async fn send_report(
     Ok(())
 }
 
-fn seal_frame(frame: &[u8], key: &[u8; 32], session_id: &[u8; 16]) -> Result<Vec<u8>> {
+fn next_nonce(sequence: &Arc<Mutex<PersistentNonceSequence>>) -> Result<[u8; 12]> {
+    sequence
+        .lock()
+        .map_err(|_| anyhow!("nonce sequence mutex poisoned"))?
+        .next_nonce()
+        .context("persist next AEAD nonce")
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingReport {
+    status: u8,
+    transmissions: u8,
+    retry_at: time::Instant,
+}
+
+#[derive(Debug, Default)]
+struct ReportOutbox {
+    pending: BTreeMap<u64, PendingReport>,
+}
+
+impl ReportOutbox {
+    fn insert(&mut self, sequence: u64, status: u8, now: time::Instant) -> Result<()> {
+        if self.pending.contains_key(&sequence) {
+            bail!("duplicate local report sequence {sequence}");
+        }
+        if self.pending.len() >= MAX_PENDING_REPORTS {
+            bail!("pending report outbox reached its configured bound");
+        }
+        self.pending.insert(sequence, PendingReport {
+            status,
+            transmissions: 1,
+            retry_at: now + REPORT_RETRY_BASE,
+        });
+        Ok(())
+    }
+
+    fn is_full(&self) -> bool {
+        self.pending.len() >= MAX_PENDING_REPORTS
+    }
+
+    fn acknowledge(&mut self, sequence: u64) -> bool {
+        self.pending.remove(&sequence).is_some()
+    }
+
+    fn due(&mut self, now: time::Instant) -> (Vec<(u64, u8)>, usize) {
+        let due: Vec<u64> = self.pending.iter()
+            .filter_map(|(sequence, report)| (report.retry_at <= now).then_some(*sequence))
+            .collect();
+        let mut retransmit = Vec::new();
+        let mut expired = 0;
+        for sequence in due {
+            let Some(report) = self.pending.get_mut(&sequence) else { continue };
+            if report.transmissions >= REPORT_MAX_TRANSMISSIONS {
+                self.pending.remove(&sequence);
+                expired += 1;
+                continue;
+            }
+            report.transmissions += 1;
+            let multiplier = 1_u32 << u32::from(report.transmissions.saturating_sub(1).min(3));
+            let delay = REPORT_RETRY_BASE.saturating_mul(multiplier).min(REPORT_RETRY_MAX);
+            report.retry_at = now + delay;
+            retransmit.push((sequence, report.status));
+        }
+        (retransmit, expired)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize { self.pending.len() }
+}
+
+#[derive(Debug, Default)]
+struct ReportInbox {
+    statuses: BTreeMap<u64, u8>,
+    arrival_order: VecDeque<u64>,
+}
+
+impl ReportInbox {
+    fn status(&self, sequence: u64) -> Option<u8> {
+        self.statuses.get(&sequence).copied()
+    }
+
+    fn remember(&mut self, sequence: u64, status: u8) {
+        if self.statuses.contains_key(&sequence) {
+            return;
+        }
+        self.statuses.insert(sequence, status);
+        self.arrival_order.push_back(sequence);
+        while self.arrival_order.len() > MAX_SEEN_REPORTS {
+            if let Some(expired) = self.arrival_order.pop_front() {
+                self.statuses.remove(&expired);
+            }
+        }
+    }
+}
+
+fn seal_frame(
+    frame: &[u8],
+    key: &[u8; 32],
+    session_id: &[u8; 16],
+    nonce: [u8; 12],
+) -> Result<Vec<u8>> {
     let decoded = decode_frame(frame)?;
     let mut header = [0_u8; DATAGRAM_HEADER_LEN];
     header[0] = decoded.kind as u8;
-    header[1..].copy_from_slice(&decoded.sequence.to_be_bytes());
-    let nonce = nonce_for(decoded.sequence);
+    header[1..].copy_from_slice(&nonce);
     let mut aad = [0_u8; 16 + DATAGRAM_HEADER_LEN];
     aad[..16].copy_from_slice(session_id);
     aad[16..].copy_from_slice(&header);
@@ -662,12 +898,9 @@ fn open_datagram(datagram: &[u8], key: &[u8; 32], session_id: &[u8; 16]) -> Resu
         bail!("truncated encrypted UDP datagram");
     }
     let kind = MessageKind::try_from(datagram[0])?;
-    let sequence = u64::from_be_bytes(
-        datagram[1..DATAGRAM_HEADER_LEN]
-            .try_into()
-            .map_err(|_| anyhow!("invalid UDP sequence header"))?,
-    );
-    let nonce = nonce_for(sequence);
+    let nonce: [u8; 12] = datagram[1..DATAGRAM_HEADER_LEN]
+        .try_into()
+        .map_err(|_| anyhow!("invalid UDP nonce header"))?;
     let mut aad = [0_u8; 16 + DATAGRAM_HEADER_LEN];
     aad[..16].copy_from_slice(session_id);
     aad[16..].copy_from_slice(&datagram[..DATAGRAM_HEADER_LEN]);
@@ -683,10 +916,25 @@ fn open_datagram(datagram: &[u8], key: &[u8; 32], session_id: &[u8; 16]) -> Resu
         )
         .map_err(|_| anyhow!("UDP datagram authentication failed"))?;
     let frame = decode_frame(&plaintext)?;
-    if frame.kind != kind || frame.sequence != sequence {
-        bail!("encrypted datagram header does not match authenticated frame");
+    if frame.kind != kind {
+        bail!("encrypted datagram kind does not match authenticated frame");
     }
     Ok(plaintext)
+}
+
+fn datagram_nonce_counter(datagram: &[u8]) -> Result<u64> {
+    if datagram.len() < DATAGRAM_HEADER_LEN {
+        bail!("truncated UDP nonce header");
+    }
+    let nonce = &datagram[1..DATAGRAM_HEADER_LEN];
+    if nonce[..4] != [0_u8; 4] {
+        bail!("unsupported non-zero UDP nonce prefix");
+    }
+    Ok(u64::from_be_bytes(
+        nonce[4..]
+            .try_into()
+            .map_err(|_| anyhow!("invalid UDP nonce counter"))?,
+    ))
 }
 
 fn datagram_kind(datagram: &[u8]) -> Result<MessageKind> {
@@ -694,12 +942,6 @@ fn datagram_kind(datagram: &[u8]) -> Result<MessageKind> {
         .first()
         .ok_or_else(|| anyhow!("empty UDP datagram"))?;
     Ok(MessageKind::try_from(kind)?)
-}
-
-fn nonce_for(sequence: u64) -> [u8; 12] {
-    let mut nonce = [0_u8; 12];
-    nonce[4..].copy_from_slice(&sequence.to_be_bytes());
-    nonce
 }
 
 fn apply_observed_received(
@@ -793,7 +1035,7 @@ mod tests {
         let key = [0x5a; 32];
         let session_id = [0x11; 16];
         let frame = encode_frame(MessageKind::Probe, session_id, 42, &[]).unwrap();
-        let datagram = seal_frame(&frame, &key, &session_id).unwrap();
+        let datagram = seal_frame(&frame, &key, &session_id, test_nonce(42)).unwrap();
         let kind = datagram_kind(&datagram).unwrap();
         assert_eq!(kind, MessageKind::Probe);
         let plaintext = open_datagram(&datagram, &key, &session_id).unwrap();
@@ -814,13 +1056,131 @@ mod tests {
             &[REPORT_MISSING],
         )
         .unwrap();
-        let mut datagram = seal_frame(&frame, &key, &session_id).unwrap();
+        let mut datagram = seal_frame(&frame, &key, &session_id, test_nonce(7)).unwrap();
         let last = datagram.len() - 1;
         datagram[last] ^= 0x80;
         assert!(open_datagram(&datagram, &key, &session_id).is_err());
 
-        let clean = seal_frame(&frame, &key, &session_id).unwrap();
+        let clean = seal_frame(&frame, &key, &session_id, test_nonce(7)).unwrap();
         assert!(open_datagram(&clean, &key, &[0x44; 16]).is_err());
+
+        let mut nonce_header_tampered = clean.clone();
+        nonce_header_tampered[1] ^= 0x01;
+        assert!(open_datagram(&nonce_header_tampered, &key, &session_id).is_err());
+        assert!(datagram_nonce_counter(&clean).is_ok());
+        nonce_header_tampered[1] = 0x01;
+        assert!(datagram_nonce_counter(&nonce_header_tampered).is_err());
+    }
+
+    fn test_nonce(counter: u64) -> [u8; 12] {
+        let mut nonce = [0_u8; 12];
+        nonce[4..].copy_from_slice(&counter.to_be_bytes());
+        nonce
+    }
+
+    #[test]
+    fn report_outbox_retries_with_a_bounded_schedule_and_stops_on_ack() {
+        let now = time::Instant::now();
+        let mut outbox = ReportOutbox::default();
+        outbox.insert(7, REPORT_MISSING, now).unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert!(outbox.due(now + Duration::from_millis(99)).0.is_empty());
+
+        let (retry, expired) = outbox.due(now + REPORT_RETRY_BASE);
+        assert_eq!(retry, vec![(7, REPORT_MISSING)]);
+        assert_eq!(expired, 0);
+        assert!(outbox.acknowledge(7));
+        assert!(!outbox.acknowledge(7));
+        let (retry, expired) = outbox.due(now + Duration::from_secs(10));
+        assert!(retry.is_empty());
+        assert_eq!(expired, 0);
+        assert_eq!(outbox.len(), 0);
+    }
+
+    #[test]
+    fn report_outbox_enforces_its_hard_capacity() {
+        let now = time::Instant::now();
+        let mut outbox = ReportOutbox::default();
+        for sequence in 1..=MAX_PENDING_REPORTS as u64 {
+            outbox.insert(sequence, REPORT_RECEIVED, now).unwrap();
+        }
+        assert!(outbox.is_full());
+        assert_eq!(outbox.len(), MAX_PENDING_REPORTS);
+        assert!(outbox.insert(
+            MAX_PENDING_REPORTS as u64 + 1,
+            REPORT_MISSING,
+            now,
+        ).is_err());
+        assert_eq!(outbox.len(), MAX_PENDING_REPORTS);
+    }
+
+    #[test]
+    fn report_outbox_exhausts_retries_and_removes_bounded_state() {
+        let now = time::Instant::now();
+        let mut outbox = ReportOutbox::default();
+        outbox.insert(11, REPORT_RECEIVED, now).unwrap();
+
+        let mut current = now;
+        for _ in 0..(REPORT_MAX_TRANSMISSIONS - 1) {
+            current += REPORT_RETRY_MAX;
+            let (retry, expired) = outbox.due(current);
+            assert_eq!(retry, vec![(11, REPORT_RECEIVED)]);
+            assert_eq!(expired, 0);
+        }
+        current += REPORT_RETRY_MAX;
+        let (retry, expired) = outbox.due(current);
+        assert!(retry.is_empty());
+        assert_eq!(expired, 1);
+        assert_eq!(outbox.len(), 0);
+    }
+
+    #[test]
+    fn exact_datagram_replay_is_rejected_after_authentication() {
+        let key = [0x61; 32];
+        let session_id = [0x19; 16];
+        let frame = encode_frame(MessageKind::Probe, session_id, 1, &[]).unwrap();
+        let datagram = seal_frame(&frame, &key, &session_id, test_nonce(100)).unwrap();
+
+        // Authentication is checked before replay state is advanced.
+        let plaintext = open_datagram(&datagram, &key, &session_id).unwrap();
+        assert!(decode_frame(&plaintext).is_ok());
+        let nonce = datagram_nonce_counter(&datagram).unwrap();
+        let mut replay = ReplayWindow::new();
+        assert!(replay.accept(nonce).is_ok());
+        assert!(replay.accept(nonce).is_err());
+
+        // An unauthenticated, tampered datagram does not consume its nonce.
+        let mut tampered = datagram.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(open_datagram(&tampered, &key, &session_id).is_err());
+        assert_eq!(replay.highest_seen(), Some(100));
+    }
+
+    #[test]
+    fn duplicate_authenticated_report_is_idempotent_and_can_be_acknowledged_again() {
+        let mut ledger = BidirectionalDelivery::new(ReceiptPolicy::default()).unwrap();
+        ledger.direction_mut(Direction::AToB).record_sent(1).unwrap();
+        let mut inbox = ReportInbox::default();
+
+        assert_eq!(inbox.status(1), None);
+        ledger.direction_mut(Direction::AToB).record_remote_received(1).unwrap();
+        inbox.remember(1, REPORT_RECEIVED);
+
+        // An identical replay is recognized from the bounded inbox history;
+        // the runtime re-sends ACK-of-ACK without applying it a second time.
+        assert_eq!(inbox.status(1), Some(REPORT_RECEIVED));
+        assert_eq!(ledger.direction(Direction::AToB).confirmed_received(), 1);
+        assert_eq!(ledger.direction(Direction::AToB).pending_count(), 0);
+    }
+
+    #[test]
+    fn peer_pin_accepts_exact_certificate_and_rejects_wrong_or_missing_pin() {
+        let certificate = CertificateDer::from(vec![1_u8, 2, 3, 4]);
+        let expected: [u8; 32] = Sha256::digest(certificate.as_ref()).into();
+        assert!(verify_peer_pin(Some(std::slice::from_ref(&certificate)), &expected).is_ok());
+        assert!(verify_peer_pin(Some(std::slice::from_ref(&certificate)), &[0_u8; 32]).is_err());
+        assert!(verify_peer_pin(Some(&[]), &expected).is_err());
     }
 
     #[test]

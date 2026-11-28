@@ -2,12 +2,13 @@
 
 #![forbid(unsafe_code)]
 //!
-//! The current crate provides a direction-aware state model, a bounded frame
-//! codec, replay-window bookkeeping, and a monotonic probe/ack tracker.
-//! It does not yet provide a socket transport, peer authentication, encryption,
-//! discovery, media, or a production-ready session runtime.
+//! The crate provides direction-aware reliability state, bounded framing and
+//! replay primitives, receiver-confirmed delivery ledgers, and a native
+//! proof-of-concept runtime with mutual TLS and AEAD-protected UDP telemetry.
+//! It is not yet a production pairing, discovery, media, or browser transport.
 
 mod direction;
+mod nonce;
 mod probe;
 mod protocol;
 mod receipt;

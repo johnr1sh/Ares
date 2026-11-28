@@ -20,11 +20,11 @@ esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${ARES_PEER_BIN:-$ROOT/target/release/ares-peer}"
 [[ -x "$BIN" ]] || { echo "missing executable: $BIN (build with cargo build --release --bin ares-peer)" >&2; exit 2; }
-for file in ca.der "$ROLE.der" "$ROLE-key.der" peer.pin session.id session.key; do
+for file in ca.der "$ROLE.der" "$ROLE-key.der" peer.pin session.id session.key nonce.state; do
   [[ -r "$BUNDLE/$file" ]] || { echo "missing bundle file: $BUNDLE/$file" >&2; exit 2; }
 done
 [[ "$(wc -c < "$BUNDLE/session.key" | tr -d ' ')" == "32" ]] || { echo "session.key must be exactly 32 bytes" >&2; exit 2; }
 
 exec "$BIN" "$ROLE" "$LOCAL_ADDR" "$PEER_ADDR" "$PEER_ID" \
   "$BUNDLE/ca.der" "$BUNDLE/$ROLE.der" "$BUNDLE/$ROLE-key.der" \
-  "$(cat "$BUNDLE/peer.pin")" "$(cat "$BUNDLE/session.id")" "$BUNDLE/session.key"
+  "$(cat "$BUNDLE/peer.pin")" "$(cat "$BUNDLE/session.id")" "$BUNDLE/session.key" "$BUNDLE/nonce.state"

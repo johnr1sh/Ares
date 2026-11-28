@@ -100,3 +100,13 @@ The current runtime is a heartbeat/reliability proof of concept, not an
 application data, audio, or video transport. The test establishes only whether
 its authenticated heartbeat and receiver-report path survives WAN loss on the
 documented LAN.
+
+
+## Restart and credential lifecycle
+
+A provisioned session is single-use. After either process has emitted an encrypted
+datagram, do not relaunch either endpoint with the same bundle. Stop both peers,
+run the provisioning script again to generate a fresh PSK, session ID, certificates,
+and per-peer nonce journals, securely transfer the new bundles, then start both
+endpoints. The runtime rejects a missing, corrupt, concurrently used, or already
+used nonce journal. Never copy one peer's nonce journal to the other peer.

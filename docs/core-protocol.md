@@ -1,6 +1,6 @@
 # ARES Core 0.1 protocol
 
-Status: version-1 frame codec implemented; secure session and transport are not implemented. This is the current framing contract, not a complete secure wire protocol.
+Status: version-1 frame codec implemented. This document specifies framing only, not a complete secure wire protocol; the native proof-of-concept runtime and its current security boundaries are described in docs/native-runtime.md.
 
 ## Security boundary
 
@@ -50,7 +50,9 @@ A receiver may report a sequence missing only after its own observation deadline
 
 The two ledgers remain independent. A session is classified OneWay only when one direction has explicit receiver-reported missing evidence beyond its configured threshold while the opposite direction has confirmed receiver-reported delivery. If the reverse reporting path is also unavailable, the result remains incomplete/degraded rather than inventing a direction diagnosis.
 
-The ledger bounds pending receipts (hard maximum 4,096 per direction), requires increasing send sequence numbers, rejects unsolicited/duplicate reports, and buffers authenticated reports that arrive out of order. Buffered reports remain within the existing pending bound and are applied in original probe order, so loss and recovery thresholds cannot be reordered by network arrival. A gap in reports intentionally blocks later outcomes from being applied until the earlier report arrives; this avoids false health transitions but means report retransmission is still needed to unblock progress after a permanently lost report. The integration must authenticate each report and enforce its session/direction binding before invoking the API. The native proof-of-concept runtime sends reports as ChaCha20-Poly1305-protected UDP datagrams, with keys derived by HKDF-SHA-256 from an out-of-band session PSK and separated by direction/message kind. The reusable ledger crate itself does not perform cryptographic authentication. The adapter still has no report retransmission or ack-of-ack protocol.
+The ledger bounds pending receipts (hard maximum 4,096 per direction), requires increasing send sequence numbers, rejects unsolicited/duplicate reports, and buffers authenticated reports that arrive out of order. Buffered reports remain within the existing pending bound and are applied in original probe order, so loss and recovery thresholds cannot be reordered by network arrival. The integration must authenticate each report and enforce its session/direction binding before invoking the API. The reusable ledger crate itself does not perform cryptographic authentication.
+
+The native proof-of-concept runtime sends reports as ChaCha20-Poly1305-protected UDP datagrams, with keys derived by HKDF-SHA-256 from an out-of-band session PSK and separated by direction/message kind. It uses a bounded 256-entry report outbox, at most six transmissions with capped 100/200/400/800 ms retry backoff, and authenticated acknowledgement-of-acknowledgement (ACK-of-ACK). If an ACK-of-ACK is lost, retrying the original report causes the receiver to repeat its acknowledgement without applying the result twice. A bounded 512-entry receiver history supports duplicate suppression. Retry exhaustion is not proof of packet loss; unresolved sender work degrades rather than becoming a receiver-confirmed missing count.
 
 ## Session health
 

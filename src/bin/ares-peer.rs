@@ -1,5 +1,5 @@
 use ares_core::{run_peer, PeerConfig};
-use std::{env, net::SocketAddr, process, str::FromStr};
+use std::{env, net::SocketAddr, path::PathBuf, process, str::FromStr};
 
 fn decode_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String> {
     let bytes = hex::decode(value).map_err(|error| format!("{label}: {error}"))?;
@@ -18,9 +18,9 @@ async fn main() {
 
 async fn run() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 11 {
+    if args.len() != 12 {
         anyhow::bail!(
-            "usage: ares-peer <a|b> <bind-addr> <peer-addr> <peer-id> <ca.der> <cert.der> <key.der> <peer-sha256-hex> <session-id-hex> <session-key.bin>"
+            "usage: ares-peer <a|b> <bind-addr> <peer-addr> <peer-id> <ca.der> <cert.der> <key.der> <peer-sha256-hex> <session-id-hex> <session-key.bin> <nonce-state>"
         );
     }
     let local_is_a = match args[1].as_str() {
@@ -57,6 +57,7 @@ async fn run() -> anyhow::Result<()> {
         probe_interval: std::time::Duration::from_millis(200),
         observation_timeout: std::time::Duration::from_millis(900),
         receipt_policy: ares_core::ReceiptPolicy::default(),
+        nonce_state_path: PathBuf::from(&args[11]),
     };
     run_peer(config).await
 }

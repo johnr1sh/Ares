@@ -89,3 +89,12 @@ Do not call Core 0.1 validated until mandatory acceptance tests pass on document
 ## 2026-11-28 receipt-order regression
 
 Added unit coverage for receiver reports arriving in reverse sequence order and for duplicate reports while buffered. The expected behavior is that later outcomes remain pending and do not affect health counters until every earlier sequence has a report; once the gap closes, outcomes are applied chronologically. This avoids arrival-order-dependent recovery/loss streaks without expanding memory beyond the existing pending receipt limit. CI validation for this change is pending.
+
+
+## Report delivery, negative authentication, and restart tests
+
+The current development change adds coverage for bounded report retransmission and retry exhaustion; ACK-of-ACK handling; repeat acknowledgement for an identical report without double-counting; exact datagram replay rejection after authentication; ciphertext and nonce-header tampering; exact peer-pin acceptance and wrong/missing pin rejection; nonce journal exclusivity, corruption/missing-state fail-closed behavior, and single-use session restart refusal.
+
+The CI-only negative authentication script starts real native peers and verifies that an incorrect peer fingerprint and mutually untrusted certificate chains do not activate a UDP session. The expanded Linux namespace harness adds random loss, delay/jitter, packet reordering, duplication, interface down/up recovery, old-session restart refusal, and successful reconnection after reprovisioning both endpoints with a new PSK, session ID, and nonce journals.
+
+These additions remain pending the CI run associated with their source commit. A passing unit test is not a substitute for physical-device LAN validation. The latter remains NOT RUN.

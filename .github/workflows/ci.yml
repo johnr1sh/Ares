@@ -39,12 +39,18 @@ jobs:
           test ! -e "$tmp/bundles/b/ca.key"
           test "$(wc -c < "$tmp/bundles/a/peer.pin")" -eq 65
           test "$(wc -c < "$tmp/bundles/b/peer.pin")" -eq 65
+          test "$(wc -c < "$tmp/bundles/a/nonce.state")" -eq 20
+          test "$(wc -c < "$tmp/bundles/b/nonce.state")" -eq 20
+          test "$(stat -c '%a' "$tmp/bundles/a/nonce.state")" = 600
+          test "$(stat -c '%a' "$tmp/bundles/b/nonce.state")" = 600
       - name: Run Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Run tests
         run: cargo test --all-targets --all-features
       - name: Build native peer
         run: cargo build --bin ares-peer
+      - name: Run negative authentication tests
+        run: bash scripts/test-auth-negative.sh
       - name: Build documentation
         run: cargo doc --no-deps --all-features
       - name: Upload resolved dependency lockfile

@@ -51,13 +51,21 @@ EOF
 done
 A_PIN="$(openssl x509 -in "$WORK/a.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
 B_PIN="$(openssl x509 -in "$WORK/b.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
-SESSION="00112233445566778899aabbccddeeff"
+SESSION="$(openssl rand -hex 16)"
 openssl rand -out "$WORK/session.key" 32
+printf 'ARSN\0\0\0\0\0\0\0\0\377\377\377\377\377\377\377\377' > "$WORK/a-nonce.state"
+printf 'ARSN\0\0\0\0\0\0\0\0\377\377\377\377\377\377\377\377' > "$WORK/b-nonce.state"
+chmod 600 "$WORK"/{session.key,a-nonce.state,b-nonce.state}
 
-ip netns exec ares-a "$BIN" a 10.241.0.1:41001 10.241.0.2:41001 b "$WORK/ca.der" "$WORK/a.der" "$WORK/a-key.der" "$B_PIN" "$SESSION" "$WORK/session.key" >"$A_LOG" 2>&1 &
-A_PID=$!
-ip netns exec ares-b "$BIN" b 10.241.0.2:41001 10.241.0.1:41001 a "$WORK/ca.der" "$WORK/b.der" "$WORK/b-key.der" "$A_PIN" "$SESSION" "$WORK/session.key" >"$B_LOG" 2>&1 &
-B_PID=$!
+start_pair() {
+  local a_log="$1"
+  local b_log="$2"
+  ip netns exec ares-a "$BIN" a 10.241.0.1:41001 10.241.0.2:41001 b "$WORK/ca.der" "$WORK/a.der" "$WORK/a-key.der" "$B_PIN" "$SESSION" "$WORK/session.key" "$WORK/a-nonce.state" >"$a_log" 2>&1 &
+  A_PID=$!
+  ip netns exec ares-b "$BIN" b 10.241.0.2:41001 10.241.0.1:41001 a "$WORK/ca.der" "$WORK/b.der" "$WORK/b-key.der" "$A_PIN" "$SESSION" "$WORK/session.key" "$WORK/b-nonce.state" >"$b_log" 2>&1 &
+  B_PID=$!
+}
+start_pair "$A_LOG" "$B_LOG"
 
 echo "Waiting for authenticated bidirectional baseline..."
 for _ in $(seq 1 40); do
@@ -123,4 +131,53 @@ ip netns exec ares-a tc qdisc del dev ares-va root
 ip netns exec ares-b tc qdisc del dev ares-vb root
 wait_for_both_healthy "recovery after bidirectional blackhole"
 
-echo "VALIDATED: mirrored one-way loss, bidirectional blackhole ambiguity, and recovery."
+echo "Scenario 4: low loss, latency, jitter, reordering, and duplication..."
+ip netns exec ares-a tc qdisc add dev ares-va root netem loss 2% delay 30ms 10ms reorder 5% 50% duplicate 1%
+ip netns exec ares-b tc qdisc add dev ares-vb root netem loss 2% delay 30ms 10ms reorder 5% 50% duplicate 1%
+sleep 8
+wait_for_state "$A_LOG" 'session=BidirectionalHealthy' "A remains healthy under mild impairment" 10
+wait_for_state "$B_LOG" 'session=BidirectionalHealthy' "B remains healthy under mild impairment" 10
+ip netns exec ares-a tc qdisc del dev ares-va root
+ip netns exec ares-b tc qdisc del dev ares-vb root
+wait_for_both_healthy "recovery after mild impairment"
+
+echo "Scenario 5: interface down/up recovery..."
+ip -n ares-a link set ares-va down
+sleep 4
+ip -n ares-a link set ares-va up
+wait_for_both_healthy "recovery after interface flap"
+
+echo "Scenario 6: restart protection and fresh session reprovisioning..."
+kill "$A_PID" "$B_PID" 2>/dev/null || true
+wait "$A_PID" 2>/dev/null || true
+wait "$B_PID" 2>/dev/null || true
+A_PID=""
+B_PID=""
+: > "$A_LOG"
+: > "$B_LOG"
+sleep 1
+# Reusing a nonce journal after the first AEAD use must fail closed.
+start_pair "$A_LOG" "$B_LOG"
+sleep 1
+grep -q "nonce journal was already used" "$A_LOG"
+grep -q "nonce journal was already used" "$B_LOG"
+! grep -q "ARES_UDP_SESSION_READY" "$A_LOG"
+! grep -q "ARES_UDP_SESSION_READY" "$B_LOG"
+wait "$A_PID" 2>/dev/null || true
+wait "$B_PID" 2>/dev/null || true
+A_PID=""
+B_PID=""
+
+# A restart is a new cryptographic session: rotate both the PSK and session ID,
+# and initialize fresh per-peer nonce journals before starting either process.
+openssl rand -out "$WORK/session.key" 32
+SESSION="$(openssl rand -hex 16)"
+printf 'ARSN\0\0\0\0\0\0\0\0\377\377\377\377\377\377\377\377' > "$WORK/a-nonce.state"
+printf 'ARSN\0\0\0\0\0\0\0\0\377\377\377\377\377\377\377\377' > "$WORK/b-nonce.state"
+chmod 600 "$WORK"/{session.key,a-nonce.state,b-nonce.state}
+: > "$A_LOG"
+: > "$B_LOG"
+start_pair "$A_LOG" "$B_LOG"
+wait_for_both_healthy "fresh authenticated session after reprovisioning"
+echo "PASS: old session reuse was blocked; fresh PSK, session ID, and nonce journals restored connectivity"
+echo "VALIDATED: mirrored one-way loss, blackhole ambiguity, retransmission support, mild impairment, interface recovery, and fail-closed session restart."

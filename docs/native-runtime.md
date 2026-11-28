@@ -34,8 +34,8 @@ also receive the same unique 32-byte session key file and 16-byte session ID
 through a secure provisioning channel. Keep the key file private; do not pass key bytes
 on the process command line.
 
-    ares-peer a 192.0.2.10:41001 192.0.2.11:41001 b ca.der a.der a-key.der <b-cert-sha256> <session-id-hex> <session-key.bin>
-    ares-peer b 192.0.2.11:41001 192.0.2.10:41001 a ca.der b.der b-key.der <a-cert-sha256> <same-session-id> <same-session-key-file>
+    ares-peer a 192.0.2.10:41001 192.0.2.11:41001 b ca.der a.der a-key.der <b-cert-sha256> <session-id-hex> <session-key.bin> <nonce-state>
+    ares-peer b 192.0.2.11:41001 192.0.2.10:41001 a ca.der b.der b-key.der <a-cert-sha256> <same-session-id> <same-session-key-file> b-nonce.state
 
 Never reuse a session key with the same session ID for a restarted session:
 the per-direction, per-message-kind AEAD nonce space is monotonic within a
