@@ -823,7 +823,7 @@ impl ReportOutbox {
     }
 
     #[cfg(test)]
-    fn replay_range(&self, from: u64, through: u64) -> ResyncPlan {
+    fn replay_range(&self, from: u64, through: u64) -> crate::ResyncPlan {
         self.history.replay_range(from, through)
     }
 
