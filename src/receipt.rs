@@ -542,7 +542,9 @@ mod tests {
 
     #[test]
     fn reports_expose_the_exact_missing_head_range_for_resynchronization() {
-        let mut ledger = DeliveryLedger::new(policy()).unwrap();
+        let mut gap_policy = policy();
+        gap_policy.max_pending = 4;
+        let mut ledger = DeliveryLedger::new(gap_policy).unwrap();
         for sequence in 1..=4 {
             ledger.record_sent(sequence).unwrap();
         }
