@@ -730,12 +730,7 @@ struct ReportChannel<'a> {
 }
 
 impl ReportChannel<'_> {
-    async fn queue(
-        &self,
-        outbox: &mut ReportOutbox,
-        sequence: u64,
-        status: u8,
-    ) -> Result<()> {
+    async fn queue(&self, outbox: &mut ReportOutbox, sequence: u64, status: u8) -> Result<()> {
         if outbox.is_full() {
             eprintln!(
                 "ARES_REPORT_OUTBOX_FULL local={} sequence={sequence}; dropping report without inferring remote loss",
@@ -767,7 +762,10 @@ impl ReportChannel<'_> {
             &self.config.session_id,
             nonce,
         )?;
-        let sent = self.socket.send_to(&datagram, self.config.peer_addr).await?;
+        let sent = self
+            .socket
+            .send_to(&datagram, self.config.peer_addr)
+            .await?;
         if sent != datagram.len() {
             bail!("UDP receipt datagram was not sent atomically");
         }
