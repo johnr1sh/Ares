@@ -822,6 +822,7 @@ impl ReportOutbox {
         self.pending.len() >= MAX_PENDING_REPORTS
     }
 
+    #[cfg(test)]
     fn replay_range(&self, from: u64, through: u64) -> ResyncPlan {
         self.history.replay_range(from, through)
     }
