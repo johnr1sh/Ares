@@ -77,7 +77,6 @@ impl SessionHealth {
     }
 }
 
-
 /// Current wire-negotiation bounds. These are protocol constants, not the
 /// transport MTU; the selected datagram ceiling is further capped locally.
 pub const SESSION_PROTOCOL_MIN: u8 = 1;
@@ -93,7 +92,11 @@ pub const CAP_REPORT_RESYNC: u64 = 1 << 1;
 pub const CAP_RELIABLE_STREAMS: u64 = 1 << 2;
 pub const CAP_UNRELIABLE_DATAGRAMS: u64 = 1 << 3;
 pub const CAP_AUDIO_VIDEO: u64 = 1 << 4;
-pub const KNOWN_CAPABILITIES: u64 = CAP_DIRECTIONAL_PROBES | CAP_REPORT_RESYNC | CAP_RELIABLE_STREAMS | CAP_UNRELIABLE_DATAGRAMS | CAP_AUDIO_VIDEO;
+pub const KNOWN_CAPABILITIES: u64 = CAP_DIRECTIONAL_PROBES
+    | CAP_REPORT_RESYNC
+    | CAP_RELIABLE_STREAMS
+    | CAP_UNRELIABLE_DATAGRAMS
+    | CAP_AUDIO_VIDEO;
 pub const REQUIRED_CAPABILITIES: u64 = CAP_DIRECTIONAL_PROBES | CAP_REPORT_RESYNC;
 
 const SESSION_HELLO_MAGIC: [u8; 4] = *b"ARSH";
@@ -152,8 +155,7 @@ impl SessionHello {
         maximum_datagram: u16,
         nonce: [u8; 32],
     ) -> Result<Self, NegotiationError> {
-        if !(MIN_NEGOTIATED_DATAGRAM..=MAX_OFFERED_DATAGRAM).contains(&maximum_datagram)
-        {
+        if !(MIN_NEGOTIATED_DATAGRAM..=MAX_OFFERED_DATAGRAM).contains(&maximum_datagram) {
             return Err(NegotiationError::InvalidDatagramLimit(maximum_datagram));
         }
         if nonce.iter().all(|byte| *byte == 0) {
@@ -257,10 +259,15 @@ impl core::fmt::Display for NegotiationError {
             }
             Self::ZeroNonce => write!(f, "session hello nonce must not be all zero"),
             Self::InvalidHelloLength { actual, expected } => {
-                write!(f, "invalid session hello length {actual}, expected {expected}")
+                write!(
+                    f,
+                    "invalid session hello length {actual}, expected {expected}"
+                )
             }
             Self::InvalidHelloMagic => write!(f, "invalid session hello magic or field encoding"),
-            Self::ReservedBitsSet(value) => write!(f, "reserved session hello bits set: {value:#x}"),
+            Self::ReservedBitsSet(value) => {
+                write!(f, "reserved session hello bits set: {value:#x}")
+            }
         }
     }
 }
@@ -296,7 +303,9 @@ pub fn negotiate_session(
         return Err(NegotiationError::MissingRequiredCapabilities { missing });
     }
 
-    let maximum_datagram = a.maximum_datagram.min(b.maximum_datagram)
+    let maximum_datagram = a
+        .maximum_datagram
+        .min(b.maximum_datagram)
         .min(MAX_NEGOTIATED_DATAGRAM);
     if maximum_datagram < MIN_NEGOTIATED_DATAGRAM {
         return Err(NegotiationError::InvalidDatagramLimit(maximum_datagram));
@@ -453,7 +462,10 @@ impl ReportHistory {
 pub enum SessionLifecycleState {
     Dormant,
     Negotiating,
-    Active { session_id: [u8; 16], protocol_version: u8 },
+    Active {
+        session_id: [u8; 16],
+        protocol_version: u8,
+    },
     Resynchronizing {
         session_id: [u8; 16],
         protocol_version: u8,
@@ -474,7 +486,9 @@ pub struct SessionLifecycle {
 
 impl Default for SessionLifecycle {
     fn default() -> Self {
-        Self { state: SessionLifecycleState::Dormant }
+        Self {
+            state: SessionLifecycleState::Dormant,
+        }
     }
 }
 
@@ -484,7 +498,10 @@ impl SessionLifecycle {
     }
 
     pub fn begin_negotiation(&mut self) -> bool {
-        if matches!(self.state, SessionLifecycleState::Dormant | SessionLifecycleState::RestartRequired) {
+        if matches!(
+            self.state,
+            SessionLifecycleState::Dormant | SessionLifecycleState::RestartRequired
+        ) {
             self.state = SessionLifecycleState::Negotiating;
             true
         } else {
@@ -575,7 +592,8 @@ mod tests {
             REQUIRED_CAPABILITIES | CAP_RELIABLE_STREAMS,
             1000,
             [7; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let encoded = hello.encode();
         assert_eq!(SessionHello::decode(&encoded).unwrap(), hello);
 
@@ -595,14 +613,16 @@ mod tests {
             REQUIRED_CAPABILITIES | CAP_RELIABLE_STREAMS,
             1200,
             [1; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let b = SessionHello::new(
             PeerRole::B,
             ProtocolRange::new(2, 3).unwrap(),
             REQUIRED_CAPABILITIES | CAP_AUDIO_VIDEO,
             900,
             [2; 32],
-        ).unwrap();
+        )
+        .unwrap();
 
         let from_a = negotiate_session(&a, &b).unwrap();
         let from_b = negotiate_session(&b, &a).unwrap();
@@ -620,14 +640,16 @@ mod tests {
             REQUIRED_CAPABILITIES,
             1200,
             [1; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let incompatible = SessionHello::new(
             PeerRole::B,
             ProtocolRange::new(1, 2).unwrap(),
             REQUIRED_CAPABILITIES,
             1200,
             [2; 32],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(
             negotiate_session(&a, &incompatible),
             Err(NegotiationError::NoCommonProtocolVersion)
@@ -639,7 +661,8 @@ mod tests {
             CAP_DIRECTIONAL_PROBES,
             1200,
             [2; 32],
-        ).unwrap();
+        )
+        .unwrap();
         assert!(matches!(
             negotiate_session(&a, &missing),
             Err(NegotiationError::MissingRequiredCapabilities { .. })
@@ -654,16 +677,21 @@ mod tests {
             REQUIRED_CAPABILITIES,
             1200,
             [1; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let b = SessionHello::new(
             PeerRole::B,
             ProtocolRange::new(1, 2).unwrap(),
             REQUIRED_CAPABILITIES,
             1200,
             [2; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let first = negotiate_session(&a, &b).unwrap();
-        let different_nonce = SessionHello { nonce: [3; 32], ..b };
+        let different_nonce = SessionHello {
+            nonce: [3; 32],
+            ..b
+        };
         let second = negotiate_session(&a, &different_nonce).unwrap();
         assert_ne!(first.session_id, second.session_id);
     }
@@ -677,9 +705,18 @@ mod tests {
         assert_eq!(
             history.replay_range(1, 3),
             ResyncPlan::Replay(vec![
-                ReportRecord { sequence: 1, outcome: 0 },
-                ReportRecord { sequence: 2, outcome: 1 },
-                ReportRecord { sequence: 3, outcome: 0 },
+                ReportRecord {
+                    sequence: 1,
+                    outcome: 0
+                },
+                ReportRecord {
+                    sequence: 2,
+                    outcome: 1
+                },
+                ReportRecord {
+                    sequence: 3,
+                    outcome: 0
+                },
             ])
         );
     }
@@ -716,20 +753,31 @@ mod tests {
         );
         assert_eq!(
             history.remember(4, 0),
-            Err(ReportHistoryError::SequenceNotIncreasing { previous: 5, next: 4 })
+            Err(ReportHistoryError::SequenceNotIncreasing {
+                previous: 5,
+                next: 4
+            })
         );
     }
 
     #[test]
     fn lifecycle_requires_negotiation_and_forces_restart_when_history_expires() {
         let hello_a = SessionHello::new(
-            PeerRole::A, ProtocolRange::new(1, 1).unwrap(),
-            REQUIRED_CAPABILITIES, 1200, [1; 32],
-        ).unwrap();
+            PeerRole::A,
+            ProtocolRange::new(1, 1).unwrap(),
+            REQUIRED_CAPABILITIES,
+            1200,
+            [1; 32],
+        )
+        .unwrap();
         let hello_b = SessionHello::new(
-            PeerRole::B, ProtocolRange::new(1, 1).unwrap(),
-            REQUIRED_CAPABILITIES, 1200, [2; 32],
-        ).unwrap();
+            PeerRole::B,
+            ProtocolRange::new(1, 1).unwrap(),
+            REQUIRED_CAPABILITIES,
+            1200,
+            [2; 32],
+        )
+        .unwrap();
         let negotiated = negotiate_session(&hello_a, &hello_b).unwrap();
         let mut lifecycle = SessionLifecycle::default();
 
@@ -771,9 +819,16 @@ mod tests {
             REQUIRED_CAPABILITIES,
             1200,
             [1; 32],
-        ).unwrap();
-        let a2 = SessionHello { nonce: [2; 32], ..a1 };
-        assert_eq!(negotiate_session(&a1, &a2), Err(NegotiationError::SamePeerRole));
+        )
+        .unwrap();
+        let a2 = SessionHello {
+            nonce: [2; 32],
+            ..a1
+        };
+        assert_eq!(
+            negotiate_session(&a1, &a2),
+            Err(NegotiationError::SamePeerRole)
+        );
     }
 
     #[test]
@@ -785,14 +840,16 @@ mod tests {
             REQUIRED_CAPABILITIES | unknown,
             65_507,
             [1; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let b = SessionHello::new(
             PeerRole::B,
             ProtocolRange::new(1, 1).unwrap(),
             REQUIRED_CAPABILITIES | unknown,
             1200,
             [2; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let negotiated = negotiate_session(&a, &b).unwrap();
         assert_eq!(negotiated.capabilities, REQUIRED_CAPABILITIES);
         assert_eq!(negotiated.maximum_datagram, 1200);
@@ -800,7 +857,10 @@ mod tests {
 
     #[test]
     fn report_history_capacity_is_bounded_and_nonzero() {
-        assert_eq!(ReportHistory::new(0).err(), Some(ReportHistoryError::ZeroCapacity));
+        assert_eq!(
+            ReportHistory::new(0).err(),
+            Some(ReportHistoryError::ZeroCapacity)
+        );
         assert_eq!(
             ReportHistory::new(MAX_REPORT_HISTORY + 1).err(),
             Some(ReportHistoryError::CapacityTooLarge {
@@ -818,14 +878,16 @@ mod tests {
             REQUIRED_CAPABILITIES,
             1200,
             [1; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let hello_b = SessionHello::new(
             PeerRole::B,
             ProtocolRange::new(1, 1).unwrap(),
             REQUIRED_CAPABILITIES,
             1200,
             [2; 32],
-        ).unwrap();
+        )
+        .unwrap();
         let negotiated = negotiate_session(&hello_a, &hello_b).unwrap();
         let mut lifecycle = SessionLifecycle::default();
         assert!(lifecycle.begin_negotiation());

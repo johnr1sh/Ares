@@ -8,8 +8,8 @@
 
 use crate::{
     decode_frame, encode_frame, nonce::PersistentNonceSequence, BidirectionalDelivery, Direction,
-    DirectionHealth, DirectionState, MessageKind, ReceiptPolicy, ReplayWindow,
-    ReportHistory, ResyncPlan, SessionHealth, SessionState,
+    DirectionHealth, DirectionState, MessageKind, ReceiptPolicy, ReplayWindow, ReportHistory,
+    ResyncPlan, SessionHealth, SessionState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::{
@@ -1138,9 +1138,18 @@ mod tests {
         assert_eq!(
             outbox.replay_range(1, 3),
             ResyncPlan::Replay(vec![
-                crate::ReportRecord { sequence: 1, outcome: REPORT_RECEIVED },
-                crate::ReportRecord { sequence: 2, outcome: REPORT_MISSING },
-                crate::ReportRecord { sequence: 3, outcome: REPORT_RECEIVED },
+                crate::ReportRecord {
+                    sequence: 1,
+                    outcome: REPORT_RECEIVED
+                },
+                crate::ReportRecord {
+                    sequence: 2,
+                    outcome: REPORT_MISSING
+                },
+                crate::ReportRecord {
+                    sequence: 3,
+                    outcome: REPORT_RECEIVED
+                },
             ])
         );
     }
@@ -1149,7 +1158,9 @@ mod tests {
     fn report_outbox_reports_when_gap_is_older_than_retention() {
         let mut outbox = ReportOutbox::default();
         for sequence in 1..=(crate::MAX_REPORT_HISTORY as u64 + 1) {
-            outbox.insert(sequence, REPORT_RECEIVED, time::Instant::now()).unwrap();
+            outbox
+                .insert(sequence, REPORT_RECEIVED, time::Instant::now())
+                .unwrap();
             assert!(outbox.acknowledge(sequence));
         }
         assert!(matches!(
