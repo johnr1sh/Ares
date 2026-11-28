@@ -35,3 +35,6 @@ Compatibility, operational, security, privacy, performance and maintenance conse
 ### Validation and reversal conditions
 
 Tests required to validate the decision and the evidence that would justify changing it.
+
+- [0002 — Browser access and optional installation](0002-browser-installation-and-transport.md)
+- [0003 — Negotiated session epochs and report resynchronization](0003-negotiated-sessions-and-report-resynchronization.md)

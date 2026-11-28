@@ -153,6 +153,16 @@ impl DeliveryLedger {
         self.pending.len()
     }
 
+    /// Return the earliest unresolved report sequence and the highest later
+    /// sequence already buffered behind it. The caller can request this exact
+    /// gap from the remote report sender; absence of a gap is not evidence of
+    /// delivery or loss.
+    pub fn report_gap(&self) -> Option<(u64, u64)> {
+        let missing = self.pending.front().copied()?;
+        let highest_buffered = self.buffered_reports.keys().next_back().copied()?;
+        (highest_buffered > missing).then_some((missing, highest_buffered))
+    }
+
     /// Highest monotonically observed inbound sequence, or zero before traffic.
     pub fn last_observed_sequence(&self) -> u64 {
         self.last_observed_sequence
@@ -528,6 +538,24 @@ mod tests {
         assert_eq!(ledger.confirmed_received(), 1);
         assert_eq!(ledger.confirmed_missing(), 1);
         assert_eq!(ledger.state(), DirectionState::Degraded);
+    }
+
+    #[test]
+    fn reports_expose_the_exact_missing_head_range_for_resynchronization() {
+        let mut ledger = DeliveryLedger::new(policy()).unwrap();
+        for sequence in 1..=4 {
+            ledger.record_sent(sequence).unwrap();
+        }
+        ledger.record_remote_received(4).unwrap();
+        assert_eq!(ledger.report_gap(), Some((1, 4)));
+
+        ledger.record_remote_received(1).unwrap();
+        assert_eq!(ledger.report_gap(), Some((2, 4)));
+
+        ledger.record_remote_received(2).unwrap();
+        ledger.record_remote_received(3).unwrap();
+        assert_eq!(ledger.report_gap(), None);
+        assert_eq!(ledger.pending_count(), 0);
     }
 
     #[test]

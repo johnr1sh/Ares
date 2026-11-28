@@ -114,3 +114,20 @@ GitHub Actions run: [`46151201125`](https://github.com/johnr1sh/Ares/actions/run
 - Extended network experiment: 2% random loss, 30 ms delay with 10 ms variation, 5% reordering, 1% duplication, interface down/up, and restart/reprovision scenarios all passed. The test used Linux namespaces and a veth pair, not physical Wi-Fi devices.
 
 Physical offline-LAN, AP isolation, VLAN/firewall, sleep/wake, multi-minute/hour soak, broad MTU/IPv6/NAT, and WebRTC baseline testing remain open.
+
+
+## Negotiated session and resynchronization primitives
+
+The current development change adds unit tests for:
+- Fixed-length SessionHello encoding/decoding, role validation, reserved bits, and nonzero nonce constraints.
+- Canonical A-then-B negotiation independent of which endpoint invokes it.
+- Highest-common-version selection, capability intersection, required capabilities, and no-common-version rejection.
+- Session identifier changes when either peer nonce/transcript offer changes.
+- Bounded report history retained independently of retry/ACK state.
+- Exact ordered replay batches when a requested range is retained; RestartSession when any element expired or the requested range exceeds the 64-record replay bound.
+- Lifecycle transitions through Dormant, Negotiating, Active, Resynchronizing, RestartRequired, and Closed.
+
+These new primitives are not yet connected to the TLS exporter or wire-level resync control messages. The running runtime continues using the existing PSK/nonce-journal setup until the integrated epoch-negotiation path passes CI and the full network fault matrix.
+
+
+The newest unverified test additions also cover zero/reversed version ranges, zero session nonces, same-role negotiation rejection, unknown capability-bit masking, datagram ceiling intersection, bounded report-history capacity, active-epoch preservation after successful resync, and exact earliest-gap detection from the ordered receipt ledger. These tests are awaiting the workflow run for the current commit.

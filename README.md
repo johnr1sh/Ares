@@ -8,7 +8,7 @@ Its first target is **ARES Core 0.1**: a two-peer native foundation that will es
 
 ## Current implementation
 
-The Rust crate now contains reliability primitives and an early native two-peer runtime:
+The Rust crate contains reliability primitives, an early native two-peer runtime, and the initial transport-independent session negotiation/resynchronization primitives:
 
 - Independent A→B and B→A health records with a derived session state.
 - A bounded, versioned application-frame encoder/decoder.
@@ -17,10 +17,12 @@ The Rust crate now contains reliability primitives and an early native two-peer 
 - A receiver-reported delivery ledger that keeps A→B and B→A independent and bounds unconfirmed receipts.
 - A bidirectional delivery supervisor with direct receiver observations and authenticated remote receipt evidence.
 - A native peer process with mutual TLS identity validation, exact SHA-256 leaf pins, and independent AEAD-protected UDP heartbeat/report traffic.
-- A Linux network-namespace fault-injection suite that tests both one-way loss directions, bidirectional blackhole ambiguity, recovery, and stale-evidence hysteresis using real tc netem packet drops.
+- Bounded report retry/ACK-of-ACK and a 512-report retained history in the native report outbox.
+- Transport-independent SessionHello encoding, role/version/capability negotiation, transcript-derived epoch identifiers, bounded report history replay planning, and lifecycle states. These primitives are not yet wired into the live TLS exporter handshake or UDP resync control messages.
+- A Linux network-namespace fault-injection suite covering one-way loss, blackhole ambiguity, recovery, random loss, jitter/reordering/duplication, interface flap, and restart/reprovisioning.
 - A physical-device offline-LAN provisioning helper, peer launcher, and step-by-step WAN-disconnection test guide.
 
-The native runtime currently proves heartbeat delivery and directional health; it is not yet a general application-data, audio, or video transport. Its UDP heartbeat and pre-shared-key design is a proof of concept, not the final transport decision. The latest full CI run passed on commit `c02e6d0` (run `46019191067`): formatting, shell checks, LAN provisioning smoke test, Clippy, 56 unit tests, native build, docs, and the expanded network-layer experiment all passed. The network test covered A→B-only loss, mirrored B→A-only loss, a bidirectional blackhole, stale-evidence handling, and recovery. CI uses Linux namespaces and veth; this is not physical Wi-Fi/LAN validation. This is one controlled Linux topology, not a physical Wi-Fi/LAN or WebRTC performance claim. The real-device WAN-disconnection test remains **NOT RUN**; it requires two physical endpoints and their logs. The frame codec is not cryptographic protection; UDP frames are authenticated and encrypted with AEAD after mutual TLS peer authentication.
+The native runtime currently proves heartbeat delivery and directional health; it is not yet a general application-data, audio, or video transport. Its UDP heartbeat and out-of-band PSK are still proof-of-concept choices. SessionHello negotiation and report replay-history primitives have been added, but the TLS-exporter handshake and wire-level resynchronization messages are not integrated. The last fully verified code commit `d0862d6` passed 69 unit tests, Clippy, negative authentication tests, native/docs builds, and the expanded Linux network-layer experiment (run `46151201125`). The docs-only follow-up `12d5564` also passed both CI jobs (run `46151478572`). CI uses Linux namespaces and veth; this is not physical Wi-Fi/LAN validation. The real-device WAN-disconnection test remains **NOT RUN**; it requires two physical endpoints and their logs. The frame codec is not cryptographic protection; UDP frames are authenticated and encrypted with AEAD after mutual TLS peer authentication.
 
 See [implementation status](docs/implementation-status.md) for the exact boundary between working code and planned work.
 
@@ -50,6 +52,8 @@ See [implementation status](docs/implementation-status.md) for the exact boundar
 - [Native runtime and packet-drop test](docs/native-runtime.md)
 - [Real-device offline-LAN test](docs/real-device-lan-test.md)
 - [Architecture](docs/architecture.md)
+- [Browser and optional-install decision](docs/adr/0002-browser-installation-and-transport.md)
+- [Session epochs and report resynchronization design](docs/adr/0003-negotiated-sessions-and-report-resynchronization.md)
 - [Core protocol and frame format](docs/core-protocol.md)
 - [Security model](SECURITY.md)
 - [Validation and fault-injection plan](docs/testing.md)

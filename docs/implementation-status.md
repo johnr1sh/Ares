@@ -16,10 +16,12 @@ Last updated: 2026-11-28.
 | Packet-drop harness | Passed | Mirrored one-way impairments, total bidirectional blackhole ambiguity, and recovery using Linux namespaces/veth/tc netem |
 | CI | Passed on `d0862d6` | Format, shell syntax, LAN provisioning smoke, Clippy, 69 unit tests, native/docs builds, negative authentication tests, and expanded Linux namespace fault injection all passed (run `46151201125`). |
 
+- The current development change adds transport-independent SessionHello negotiation, canonical transcript-derived epoch IDs, bounded report replay history, exact missing-report gap detection, and lifecycle transitions. Regression tests are added but are pending CI. The running peers still use the existing PSK/nonce-journal session; TLS-exporter key derivation, Finished confirmation, wire-level resync request/replay messages, and automatic epoch replacement are not integrated.
+
 ## Explicit limitations
 
 - The runtime is a heartbeat/reliability proof of concept, not a general application-data, audio, or video transport.
-- Report retransmission and ACK-of-ACK are CI-verified within a bounded profile: 256 outbox entries, 24 total transmissions with capped 100/200/400/800 ms backoff, and a 512-entry receiver deduplication history. This is finite delivery, not a guarantee across outages longer than the retry budget or arbitrarily large report gaps. When retry or queue limits are exhausted, evidence degrades instead of becoming sender-inferred loss.
+- Report retransmission and ACK-of-ACK are CI-verified within a bounded profile: 256 outbox entries, 24 total transmissions with capped 100/200/400/800 ms backoff, and a 512-entry receiver deduplication history. Transport-independent report replay planning is now added, but the wire-level resync request/replay exchange and fresh-epoch replacement are not yet active. This is finite delivery, not a guarantee across outages longer than the retry budget or arbitrarily large report gaps. When retry or queue limits are exhausted, evidence degrades instead of becoming sender-inferred loss.
 - A missed heartbeat is liveness evidence, not proof that a specific IP packet was dropped.
 - No discovery, NAT traversal, relay, path migration, browser runtime, persistent identity store, certificate revocation, automated key rotation, or dynamic session rekey. Each provisioned session is single-use; after either process has emitted an AEAD datagram, both peers must be reprovisioned with a new PSK, session ID, and nonce journals before restart.
 - Physical-device offline-LAN validation has **NOT RUN**. The namespace test does not establish compatibility with real Wi-Fi access points, client isolation, VLANs, device firewalls, or WAN-disconnected LANs.
@@ -86,3 +88,12 @@ GitHub Actions run: [`46151201125`](https://github.com/johnr1sh/Ares/actions/run
 - Restart lifecycle: the used session was refused; fresh PSK, session ID, and per-peer nonce journals re-established a healthy session.
 
 This is evidence for the tested Linux namespace/veth topology and configured impairment durations only. The physical-device Wi-Fi/LAN test remains **NOT RUN**; AP client isolation, VLANs, physical firewalls, and WAN-disconnected LAN operation have not been validated. No WebRTC comparative reliability ratio is established.
+
+
+## 2026-11-28 browser and session groundwork
+
+- ADR 0002 records browser-first, optional PWA installation, optional native clients, and the WebRTC/WebTransport transport boundaries.
+- ADR 0003 defines negotiated TLS-exporter session epochs and bounded report resynchronization.
+- The new core primitives implement fixed-size SessionHello parsing, canonical role-ordered version/capability negotiation, session transcript identifiers, a bounded retained report history, replay-range decisions, and a lifecycle transition guard.
+- The report outbox now retains recent outcomes separately from retry state after ACK-of-ACK.
+- These are protocol foundations only. No TLS exporter negotiation or live UDP resync message is enabled yet; the existing native PSK/nonce-journal runtime remains the active path.

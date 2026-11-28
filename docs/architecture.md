@@ -1,12 +1,12 @@
 # ARES architecture
 
-Status: architecture proposal with a partially implemented, transport-independent Rust reliability core.
+Status: Rust reliability core and native authenticated heartbeat proof of concept are implemented; negotiated session and browser transport integration remain in progress.
 
 ## Scope
 
 The first deliverable is a native two-peer core that will prove authenticated communication over a viable IP network, including local-network operation without internet access, and independently detect/localize one-way failures.
 
-The repository currently implements state, framing, replay-window bookkeeping, probe tracking, and a receiver-reported directional delivery ledger. It does not yet implement sockets, QUIC, authenticated sessions, discovery, offline-LAN operation, media, browser support, NAT traversal, or a 100× reliability improvement.
+The repository currently implements direction-aware state, bounded framing/replay, probe tracking, receiver-reported delivery, and a native mutual-TLS plus AEAD/UDP heartbeat proof of concept. The native runtime has bounded report retry/ACK-of-ACK and Linux namespace fault-injection coverage. Negotiated TLS-exporter sessions, network-level report resynchronization, discovery, production identity/pairing, media, browser runtime, NAT traversal, physical-device LAN validation, and a 100× reliability improvement are not yet implemented.
 
 ## Current crate boundaries
 
@@ -16,8 +16,9 @@ The repository currently implements state, framing, replay-window bookkeeping, p
 4. **Probe tracker:** bounded outstanding-probe ledger, monotonic acknowledgement deadlines, miss thresholds, and consecutive-success recovery.
 5. **Delivery evidence ledger:** tracks sender submissions separately from authenticated receiver-reported receipt or non-receipt. Missing local ACKs are not treated as proof of a failed direction.
 6. **Bidirectional delivery supervisor:** keeps A→B and B→A ledgers separate and derives session health from receiver-side evidence.
-7. **Future transport adapter:** owns actual sends/receives and maps authenticated remote reports to the reliability supervisor.
-8. **Future identity/security layer:** pairing, mutual peer authentication, encrypted transport, authorization, replay enforcement, expiry and revocation.
+7. **Transport adapters:** native QUIC is the candidate for streams/datagrams; browser WebRTC is the direct P2P media/data path; WebTransport is for browser-to-server/gateway sessions. Each adapter feeds common ARES session and delivery semantics.
+8. **Session lifecycle:** negotiate protocol version/capabilities over an authenticated control channel, derive epoch traffic keys from a TLS exporter, and resynchronize bounded report gaps. Transport-independent negotiation/history primitives and a ledger API that reports the exact earliest missing sequence range are now in the core; the live TLS/UDP adapter has not yet been switched over.
+9. **Identity/security layer:** production pairing, mutual peer authentication, encrypted transport, authorization, replay enforcement, expiry and revocation.
 
 ## Non-negotiable invariants
 
@@ -48,12 +49,13 @@ Each stream declares reliable/ordered or time-sensitive/deadline-bound behavior.
 ## Candidate transport strategy
 
 Evaluate mature options before inventing a transport:
-- QUIC streams for reliable ordered control/data.
-- QUIC DATAGRAM or another bounded datagram path for deadline-bound data.
-- WebTransport for browser environments where supported.
-- Native UDP only where platform access and security design justify it.
+- Quinn/QUIC streams for reliable ordered native control/data.
+- QUIC DATAGRAM for bounded unreliable native data, subject to RFC 9221 size/loss semantics.
+- WebRTC data channels and SRTP media for browser direct peer connectivity.
+- WebTransport for browser-to-server/gateway reliable streams and datagrams; do not present it as generic P2P raw UDP.
+- A local authenticated native companion only for capabilities the browser sandbox cannot provide.
 
-QUIC alone does not provide local discovery, NAT traversal, codecs/capture, group key management, or browser raw-socket access. The current native proof of concept uses mutually authenticated TLS for peer identity and PSK-derived AEAD-protected UDP datagrams for heartbeat/receipt telemetry. This is a reliability experiment, not a final transport choice. Quinn remains a candidate for reliable control/data and deadline-bound datagrams, subject to a separate runnable prototype and comparative fault-injection evidence.
+The browser and native transports must not be marketed as having identical semantics. QUIC does not provide discovery or NAT traversal; WebRTC ICE may require STUN/TURN. The current native proof of concept still uses mutual TLS plus PSK-derived AEAD-protected UDP for heartbeat/report telemetry. The ADRs record the browser distribution and session-epoch direction, but their transport handshakes are not integrated yet.
 
 ## Local-first connection flow
 
@@ -70,7 +72,7 @@ Multicast, broadcast, mDNS, QR and manual pairing are candidates, not assumption
 
 ## Browser boundary
 
-Ordinary web pages do not have general-purpose raw UDP socket access. A browser runtime must use supported APIs such as WebTransport where available, a local companion/gateway, or another justified standards-based approach. Native/browser parity must be tested, not promised.
+Ordinary web pages do not have general-purpose raw UDP socket access. ARES will be browser-accessible by default and optionally installable as a PWA; native desktop/mobile clients are optional for deeper system integration and background services where the OS allows them. Use WebRTC for browser P2P media/data, WebTransport for browser-to-server/gateway sessions, and a local companion only where necessary. Service workers can cache an app shell, but they are not an always-running daemon. Native/browser parity must be tested, not promised. See ADR 0002 for the distribution decision and expected UX objections.
 
 ## Reliability measurements
 

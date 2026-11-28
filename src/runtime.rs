@@ -8,8 +8,8 @@
 
 use crate::{
     decode_frame, encode_frame, nonce::PersistentNonceSequence, BidirectionalDelivery, Direction,
-    DirectionHealth, DirectionState, MessageKind, ReceiptPolicy, ReplayWindow, SessionHealth,
-    SessionState,
+    DirectionHealth, DirectionState, MessageKind, ReceiptPolicy, ReplayWindow,
+    ReportHistory, ResyncPlan, SessionHealth, SessionState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::{
@@ -791,6 +791,9 @@ struct PendingReport {
 #[derive(Debug, Default)]
 struct ReportOutbox {
     pending: BTreeMap<u64, PendingReport>,
+    /// Retained after ACK so a later peer gap request can be serviced even
+    /// though no retry is currently pending.
+    history: ReportHistory,
 }
 
 impl ReportOutbox {
@@ -801,6 +804,9 @@ impl ReportOutbox {
         if self.pending.len() >= MAX_PENDING_REPORTS {
             bail!("pending report outbox reached its configured bound");
         }
+        self.history
+            .remember(sequence, status)
+            .map_err(|error| anyhow!("invalid retained report history: {error:?}"))?;
         self.pending.insert(
             sequence,
             PendingReport {
@@ -814,6 +820,10 @@ impl ReportOutbox {
 
     fn is_full(&self) -> bool {
         self.pending.len() >= MAX_PENDING_REPORTS
+    }
+
+    fn replay_range(&self, from: u64, through: u64) -> ResyncPlan {
+        self.history.replay_range(from, through)
     }
 
     fn acknowledge(&mut self, sequence: u64) -> bool {
@@ -1111,6 +1121,41 @@ mod tests {
         assert!(retry.is_empty());
         assert_eq!(expired, 0);
         assert_eq!(outbox.len(), 0);
+    }
+
+    #[test]
+    fn acknowledged_report_remains_available_for_bounded_resynchronization() {
+        let now = time::Instant::now();
+        let mut outbox = ReportOutbox::default();
+        outbox.insert(1, REPORT_RECEIVED, now).unwrap();
+        outbox.insert(2, REPORT_MISSING, now).unwrap();
+        outbox.insert(3, REPORT_RECEIVED, now).unwrap();
+
+        assert!(outbox.acknowledge(1));
+        assert!(outbox.acknowledge(2));
+        assert!(outbox.acknowledge(3));
+        assert!(outbox.pending.is_empty());
+        assert_eq!(
+            outbox.replay_range(1, 3),
+            ResyncPlan::Replay(vec![
+                crate::ReportRecord { sequence: 1, outcome: REPORT_RECEIVED },
+                crate::ReportRecord { sequence: 2, outcome: REPORT_MISSING },
+                crate::ReportRecord { sequence: 3, outcome: REPORT_RECEIVED },
+            ])
+        );
+    }
+
+    #[test]
+    fn report_outbox_reports_when_gap_is_older_than_retention() {
+        let mut outbox = ReportOutbox::default();
+        for sequence in 1..=(crate::MAX_REPORT_HISTORY as u64 + 1) {
+            outbox.insert(sequence, REPORT_RECEIVED, time::Instant::now()).unwrap();
+            assert!(outbox.acknowledge(sequence));
+        }
+        assert!(matches!(
+            outbox.replay_range(1, 2),
+            ResyncPlan::RestartSession { .. }
+        ));
     }
 
     #[test]
