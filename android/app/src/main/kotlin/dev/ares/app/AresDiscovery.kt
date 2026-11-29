@@ -22,6 +22,7 @@ class AresDiscovery(
     private var listener: NsdManager.DiscoveryListener? = null
     private val resolving = mutableSetOf<String>()
     private val resolved = mutableSetOf<String>()
+    private val resolvedNames = mutableSetOf<String>()
 
     fun start() {
         if (listener != null) return
@@ -49,7 +50,7 @@ class AresDiscovery(
                         val role = info.attributes["ares-role"]?.toString(Charsets.UTF_8) ?: return
                         if (role !in setOf("a", "b") || info.port !in 1024..65535) return
                         val identity = address + ":" + info.port + ":" + role
-                        if (resolved.add(identity)) {
+                        if (resolved.add(identity) && resolvedNames.add(info.serviceName)) {
                             onPeerFound(Peer(info.serviceName, address, info.port, role))
                         }
                     }
@@ -57,7 +58,7 @@ class AresDiscovery(
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                resolved.removeAll { it.startsWith(serviceInfo.serviceName) }
+                resolvedNames.remove(serviceInfo.serviceName)
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -78,6 +79,7 @@ class AresDiscovery(
         if (active != null) runCatching { manager.stopServiceDiscovery(active) }
         resolving.clear()
         resolved.clear()
+        resolvedNames.clear()
         multicastLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
         multicastLock = null
     }
