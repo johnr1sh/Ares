@@ -20,12 +20,14 @@ class AresDiscovery(
     private val wifi = appContext.getSystemService(WifiManager::class.java)
     private var multicastLock: WifiManager.MulticastLock? = null
     private var listener: NsdManager.DiscoveryListener? = null
+    @Volatile private var running = false
     private val resolving = mutableSetOf<String>()
     private val resolved = mutableSetOf<String>()
     private val resolvedNames = mutableSetOf<String>()
 
     fun start() {
         if (listener != null) return
+        running = true
         multicastLock = wifi?.createMulticastLock("ares-mdns-discovery")?.apply {
             setReferenceCounted(false)
             acquire()
@@ -34,18 +36,20 @@ class AresDiscovery(
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.contains(SERVICE_TYPE) ||
+                if (!running || !serviceInfo.serviceType.contains(SERVICE_TYPE) ||
                     !serviceInfo.serviceName.startsWith("ARES-peer-", ignoreCase = true)
                 ) return
                 val key = serviceInfo.serviceName
                 if (!resolving.add(key)) return
-                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                runCatching {
+                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
                         resolving.remove(key)
                     }
 
                     override fun onServiceResolved(info: NsdServiceInfo) {
                         resolving.remove(key)
+                        if (!running) return
                         val address = info.host?.hostAddress ?: return
                         val role = info.attributes["ares-role"]?.toString(Charsets.UTF_8) ?: return
                         if (role !in setOf("a", "b") || info.port !in 1024..65535) return
@@ -53,12 +57,14 @@ class AresDiscovery(
                         if (resolved.add(identity) && resolvedNames.add(info.serviceName)) {
                             onPeerFound(Peer(info.serviceName, address, info.port, role))
                         }
-                    }
-                })
+                    })
+                }.onFailure { resolving.remove(key) }
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                resolving.remove(serviceInfo.serviceName)
                 resolvedNames.remove(serviceInfo.serviceName)
+                resolved.clear()
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -74,6 +80,7 @@ class AresDiscovery(
     }
 
     fun stop() {
+        running = false
         val active = listener
         listener = null
         if (active != null) runCatching { manager.stopServiceDiscovery(active) }
