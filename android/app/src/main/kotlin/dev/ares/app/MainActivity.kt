@@ -212,7 +212,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(26), 0, 0)
         })
         page.addView(label(
-            "Reliability test client only. Audio, video, messaging, discovery, NAT traversal, and managed background service are not implemented.",
+            "Reliability test client only. Messaging, audio/video, NAT traversal, automatic first-contact pairing, and process-death recovery are not implemented.",
             11f, muted
         ).apply {
             gravity = Gravity.CENTER
