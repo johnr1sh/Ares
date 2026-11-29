@@ -11,8 +11,10 @@ independently measured A-to-B and B-to-A health states.
 
 This is an Android client for the current reliability proof of concept. It is
 not yet a general communications app: the runtime does not carry application
-messages, audio, or video. Device discovery, automatic pairing, NAT traversal,
-relay, path migration, and live TLS-exporter key rotation are not implemented.
+messages, audio, or video. mDNS endpoint discovery is implemented for an
+already-active peer service, but it does not yet provide first-contact pairing
+or dynamic peer-address updates. NAT traversal, relay, path migration, and
+live TLS-exporter key rotation are not implemented.
 
 The Rust runtime is hosted by an Android connected-device foreground service, so the peer session can continue when the Activity is backgrounded or the screen is locked. Android can still terminate the process under exceptional resource pressure or user force-stop; the service is not a substitute for process-death recovery or device-level acceptance testing.
 
@@ -84,13 +86,14 @@ Never reset or reuse an old nonce journal with the same session key and ID.
    WAN uplink for the offline test if appropriate; the LAN must still route
    between the phones.
 2. Import role A's ZIP on one phone and role B's ZIP on the other.
-3. Start the peer on the first phone. Its foreground service advertises
-   the TCP endpoint through local DNS-SD/mDNS.
-4. On the second phone, use **Find peers on this Wi-Fi** and select the
-   discovered endpoint. If discovery is blocked by the access point, enter
-   the peer IP manually. Both peers use the same TCP and UDP port (default
-   `41001`).
-5. Start the second peer. Wait for mutual TLS authentication and fresh
+3. For initial connection, enter the other phone's LAN IP on both phones.
+   The current Rust runtime requires a configured remote socket address before
+   it can start; DNS-SD does not yet replace that first-contact configuration.
+   Both peers use the same TCP and UDP port (default `41001`).
+4. Start both peers. Once a peer has authenticated and entered monitoring,
+   its foreground service advertises the active endpoint through DNS-SD/mDNS.
+   **Find peers on this Wi-Fi** can then locate active peers; this is discovery
+   support, not automatic pairing or a replacement for the initial IP setup. Wait for mutual TLS authentication and fresh
    receiver-confirmed heartbeat evidence.
 6. Confirm both screens report `BidirectionalHealthy`, with A-to-B and B-to-A
    individually `Healthy`.
