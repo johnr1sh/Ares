@@ -57,6 +57,7 @@ class AresDiscovery(
                         if (resolved.add(identity) && resolvedNames.add(info.serviceName)) {
                             onPeerFound(Peer(info.serviceName, address, info.port, role))
                         }
+                    }
                     })
                 }.onFailure { resolving.remove(key) }
             }
