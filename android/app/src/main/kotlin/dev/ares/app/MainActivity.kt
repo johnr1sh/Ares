@@ -518,6 +518,8 @@ class MainActivity : Activity() {
             if (split <= 0) null else line.substring(0, split) to line.substring(split + 1)
         }.toMap()
         val phase = values["phase"] ?: "idle"
+        val serviceError = getSharedPreferences(AresPeerService.PREFERENCES, MODE_PRIVATE)
+            .getString(AresPeerService.KEY_SERVICE_ERROR, null)
         val session = values["session"] ?: "Unknown"
         val a = values["a_to_b"] ?: "Unknown"
         val b = values["b_to_a"] ?: "Unknown"
@@ -530,7 +532,7 @@ class MainActivity : Activity() {
             "stopping" -> "Stopping peer runtime…"
             "stopped" -> "Session stopped • provision a fresh session before reconnecting"
             "error" -> error.ifBlank { "Native runtime error" }
-            else -> "Import a peer bundle and enter the other device's LAN IP."
+            else -> serviceError ?: "Import a peer bundle and enter the other device's LAN IP."
         }
         summaryState.text = when (session) {
             "BidirectionalHealthy" -> "TWO-WAY HEALTHY"
