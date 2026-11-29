@@ -105,7 +105,7 @@ impl Default for PeerRuntimeStatus {
 
 impl PeerRuntimeStatus {
     pub fn wire_format(&self) -> String {
-        let error = self.error.replace('\r', " ").replace('\n', " ");
+        let error = self.error.replace(['\r', '\n'], " ");
         format!(
             "phase={}\nsession={}\na_to_b={}\nb_to_a={}\nerror={}",
             self.phase, self.session, self.a_to_b, self.b_to_a, error
