@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -20,6 +22,9 @@ class AresPeerService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var active = false
     private var lastPhase = ""
+    private var advertisedPort = 0
+    private var advertisedRole = ""
+    private var registrationListener: NsdManager.RegistrationListener? = null
 
     private val monitor = object : Runnable {
         override fun run() {
@@ -32,6 +37,9 @@ class AresPeerService : Service() {
             if (phase != lastPhase) {
                 lastPhase = phase
                 updateNotification(phase)
+            }
+            if (phase == "monitoring" && registrationListener == null) {
+                registerPeerService()
             }
             if (phase == "error" || phase == "stopped") {
                 active = false
@@ -53,6 +61,7 @@ class AresPeerService : Service() {
             ACTION_STOP -> {
                 handler.removeCallbacks(monitor)
                 active = false
+                unregisterPeerService()
                 runCatching { NativeAres.stopPeer() }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)
@@ -102,6 +111,8 @@ class AresPeerService : Service() {
             val pin = java.io.File(bundle, "peer.pin").readText().trim()
             val sessionId = java.io.File(bundle, "session.id").readText().trim()
             val sessionKey = java.io.File(bundle, "session.key").readBytes()
+            advertisedPort = port
+            advertisedRole = role
             require(ca.isNotEmpty() && certificate.isNotEmpty() && privateKey.isNotEmpty())
             require(pin.matches(Regex("(?i)[0-9a-f]{64}")))
             require(sessionId.matches(Regex("(?i)[0-9a-f]{32}")))
@@ -135,6 +146,41 @@ class AresPeerService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    private fun registerPeerService() {
+        if (advertisedPort !in 1024..65535 || advertisedRole !in setOf("a", "b")) return
+        val manager = getSystemService(NsdManager::class.java)
+        val info = NsdServiceInfo().apply {
+            serviceName = "ARES-peer-$advertisedRole"
+            serviceType = AresDiscovery.SERVICE_TYPE
+            port = advertisedPort
+            setAttribute("ares-role", advertisedRole)
+            setAttribute("ares-protocol", "0.1")
+        }
+        val registration = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                registrationListener = null
+            }
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                registrationListener = null
+            }
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                registrationListener = null
+            }
+        }
+        registrationListener = registration
+        runCatching { manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration) }
+            .onFailure { registrationListener = null }
+    }
+
+    private fun unregisterPeerService() {
+        val manager = getSystemService(NsdManager::class.java)
+        registrationListener?.let { listener ->
+            runCatching { manager.unregisterService(listener) }
+        }
+        registrationListener = null
     }
 
     private fun createNotificationChannel() {
@@ -174,6 +220,7 @@ class AresPeerService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(monitor)
+        unregisterPeerService()
         if (active) runCatching { NativeAres.stopPeer() }
         active = false
         super.onDestroy()
