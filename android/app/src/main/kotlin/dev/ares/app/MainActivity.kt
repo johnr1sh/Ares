@@ -27,7 +27,9 @@ import java.util.zip.ZipInputStream
 
 private const val REQUEST_BUNDLE = 410
 private const val REQUEST_LOCAL_NETWORK = 411
+private const val REQUEST_POST_NOTIFICATIONS = 412
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+private const val POST_NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
 private const val MAX_BUNDLE_ENTRY_BYTES = 96 * 1024
 
 private data class PeerBundle(
@@ -536,7 +538,33 @@ class MainActivity : Activity() {
                 .show()
             return
         }
-        startPeer()
+        requestNotificationPermissionThenStart()
+    }
+
+    private fun requestNotificationPermissionThenStart() {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(POST_NOTIFICATIONS_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startPeer()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Allow session notifications")
+            .setMessage(
+                "ARES uses an ongoing notification while a secure peer session is active. " +
+                    "Android can still run the foreground service if you decline, but its notification " +
+                    "may only appear in the system's active-apps view."
+            )
+            .setNegativeButton("Continue without notifications") { _, _ -> startPeer() }
+            .setPositiveButton("Allow notifications") { _, _ ->
+                requestPermissions(
+                    arrayOf(POST_NOTIFICATIONS_PERMISSION),
+                    REQUEST_POST_NOTIFICATIONS
+                )
+            }
+            .show()
     }
 
     override fun onRequestPermissionsResult(
@@ -545,6 +573,15 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+                toast("Notification permission denied. The peer session will still run; its ongoing notification may be less visible.")
+            }
+            startPeer()
+            return
+        }
+
         if (requestCode == REQUEST_LOCAL_NETWORK &&
             (waitingForPermission || waitingForDiscoveryPermission)
         ) {
@@ -552,7 +589,7 @@ class MainActivity : Activity() {
             waitingForPermission = false
             waitingForDiscoveryPermission = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                if (discoverAfterGrant) findPeers() else startPeer()
+                if (discoverAfterGrant) findPeers() else requestNotificationPermissionThenStart()
             } else {
                 showRuntimeError("Local network permission is required for direct peer sessions and discovery.")
             }

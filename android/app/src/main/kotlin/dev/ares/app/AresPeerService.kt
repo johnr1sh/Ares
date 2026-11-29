@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.Manifest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -218,7 +220,12 @@ class AresPeerService : Service() {
             "stopped" -> "Peer session stopped"
             else -> "ARES peer session"
         }
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+        }
     }
 
     override fun onDestroy() {
