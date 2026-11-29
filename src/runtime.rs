@@ -397,7 +397,12 @@ where
     });
 
     let accept_task = accept_loop(listener, acceptor, Arc::clone(&auth), Arc::clone(&config));
-    let connect_task = connect_loop(connector, Arc::clone(&auth), Arc::clone(&config), status.clone());
+    let connect_task = connect_loop(
+        connector,
+        Arc::clone(&auth),
+        Arc::clone(&config),
+        status.clone(),
+    );
     let udp_task = udp_supervisor(
         udp,
         delivery,
@@ -487,10 +492,7 @@ async fn accept_loop(
     }
 }
 
-fn set_connection_detail(
-    status: &Option<Arc<Mutex<PeerRuntimeStatus>>>,
-    detail: String,
-) {
+fn set_connection_detail(status: &Option<Arc<Mutex<PeerRuntimeStatus>>>, detail: String) {
     if let Some(shared) = status.as_ref() {
         if let Ok(mut snapshot) = shared.lock() {
             if snapshot.phase == "connecting" {
