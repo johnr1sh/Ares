@@ -110,3 +110,42 @@ run the provisioning script again to generate a fresh PSK, session ID, certifica
 and per-peer nonce journals, securely transfer the new bundles, then start both
 endpoints. The runtime rejects a missing, corrupt, concurrently used, or already
 used nonce journal. Never copy one peer's nonce journal to the other peer.
+
+
+## Android-specific acceptance test
+
+The Android APK has a separate foreground-service and DNS-SD path. This test
+requires two physical Android phones; an emulator or Linux namespace is not a
+substitute.
+
+1. Build the debug APK with the `ARES Android` workflow and install the same
+   APK build on both phones. Record each phone model, Android version/API
+   level, ABI, and APK SHA-256.
+2. Provision a fresh A/B credential pair on a trusted machine. Import the A
+   bundle only on phone A and the B bundle only on phone B. Do not reuse a
+   bundle from an earlier run.
+3. Record the phones' LAN IPs and enter the opposite phone's IP on each phone.
+   The current Rust runtime requires the remote socket address at startup;
+   mDNS currently advertises/discovers already-active endpoints and does not
+   perform first-contact pairing.
+4. Grant local-network access when Android requests it, start both sessions,
+   and wait until both screens show `BidirectionalHealthy` with both
+   directions `Healthy`.
+5. Confirm each phone displays the ongoing ARES foreground-service
+   notification. Background the app, lock each screen for at least five
+   minutes, then reopen the app and verify that the same session is still
+   active and directional health is fresh.
+6. While both sessions are active, run **Find peers on this Wi-Fi** and verify
+   that the other active endpoint is discovered. Confirm that selecting it
+   fills the address/port fields but does not bypass certificate-pin
+   authentication.
+7. Stop the session from the app. Verify the foreground notification is
+   removed and the UI reports the session stopped. A used bundle must not be
+   reused; provision fresh credentials for the next run.
+8. Repeat with WAN disconnected while preserving the Wi-Fi LAN. Record
+   transitions, app/OS lifecycle behavior, and both endpoints' logs.
+
+Capture logs with `adb logcat` while redacting any sensitive device metadata.
+Never capture or attach credential ZIPs, private keys, session keys, or nonce
+journal contents. Record the final result as **NOT RUN** until both physical
+phones complete the steps and their logs/environment record are reviewed.
