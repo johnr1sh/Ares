@@ -51,11 +51,16 @@ class MainActivity : Activity() {
     private lateinit var peerAddress: EditText
     private lateinit var peerPort: EditText
     private lateinit var importButton: Button
+    private lateinit var discoverButton: Button
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
     private var bundle: PeerBundle? = null
     private var nativeAvailable = false
     private var waitingForPermission = false
+    private var waitingForDiscoveryPermission = false
+    private var discovery: AresDiscovery? = null
+    private val discoveredPeers = linkedMapOf<String, AresDiscovery.Peer>()
+    private val discoveryTimeout = Runnable { showDiscoveredPeers() }
 
     private val pollStatus = object : Runnable {
         override fun run() {
@@ -95,6 +100,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         handler.removeCallbacks(pollStatus)
+        stopDiscovery()
         super.onPause()
     }
 
@@ -161,9 +167,12 @@ class MainActivity : Activity() {
         peerPort.inputType = android.text.InputType.TYPE_CLASS_NUMBER
         connectionCard.addView(peerPort, fieldParams())
         connectionCard.addView(label(
-            "Both peers use the same port. Enter the other phone's Wi-Fi/LAN IP; discovery is not enabled yet.",
+            "Both peers use the same port. Enter the other phone's Wi-Fi/LAN IP, or discover an active ARES peer on this network.",
             12f, muted
         ).apply { setPadding(0, dp(12), 0, 0) })
+        discoverButton = actionButton("Find peers on this Wi-Fi", false)
+        connectionCard.addView(discoverButton, fullWidthParams().apply { topMargin = dp(12) })
+        discoverButton.setOnClickListener { requestLanPermissionThenDiscover() }
 
         sectionTitle(page, "DEVICE IDENTITY")
         val identityCard = card(page)
@@ -439,6 +448,71 @@ class MainActivity : Activity() {
         startButton.alpha = if (startButton.isEnabled) 1f else 0.45f
     }
 
+    private fun requestLanPermissionThenDiscover() {
+        if (Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            waitingForDiscoveryPermission = true
+            AlertDialog.Builder(this)
+                .setTitle("Allow local network discovery")
+                .setMessage("ARES uses local DNS-SD discovery to find peers advertising an ARES TCP endpoint. Discovery results are untrusted hints; mutual TLS and the imported certificate pin still authenticate the peer.")
+                .setNegativeButton("Not now", null)
+                .setPositiveButton("Continue") { _, _ ->
+                    requestPermissions(arrayOf(LOCAL_NETWORK_PERMISSION), REQUEST_LOCAL_NETWORK)
+                }
+                .show()
+            return
+        }
+        findPeers()
+    }
+
+    private fun findPeers() {
+        stopDiscovery()
+        discoveredPeers.clear()
+        try {
+            discovery = AresDiscovery(this) { peer ->
+                runOnUiThread {
+                    if (bundle == null || peer.role != bundle?.role) {
+                        discoveredPeers[peer.host + ":" + peer.port] = peer
+                    }
+                }
+            }.also { it.start() }
+            toast("Looking for ARES peers on this Wi-Fi…")
+            handler.postDelayed(discoveryTimeout, 6000)
+        } catch (error: Throwable) {
+            stopDiscovery()
+            showRuntimeError("Local peer discovery failed: " + (error.message ?: error.javaClass.simpleName))
+        }
+    }
+
+    private fun showDiscoveredPeers() {
+        val peers = discoveredPeers.values.toList()
+        stopDiscovery()
+        if (peers.isEmpty()) {
+            toast("No active ARES peers found. Both devices must be on the same LAN and the other peer must be running.")
+            return
+        }
+        val labels = peers.map { peer ->
+            peer.name + " • role " + peer.role.uppercase() + " • " + peer.host + ":" + peer.port
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Choose an ARES peer")
+            .setItems(labels) { _, which ->
+                val peer = peers[which]
+                peerAddress.setText(peer.host)
+                peerPort.setText(peer.port.toString())
+                toast("Peer address selected. TLS pin verification still applies.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun stopDiscovery() {
+        handler.removeCallbacks(discoveryTimeout)
+        discovery?.stop()
+        discovery = null
+    }
+
     private fun requestLanPermissionThenStart() {
         if (bundle == null) {
             toast("Import the role-specific credential ZIP first")
@@ -471,12 +545,16 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_LOCAL_NETWORK && waitingForPermission) {
+        if (requestCode == REQUEST_LOCAL_NETWORK &&
+            (waitingForPermission || waitingForDiscoveryPermission)
+        ) {
+            val discoverAfterGrant = waitingForDiscoveryPermission
             waitingForPermission = false
+            waitingForDiscoveryPermission = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                startPeer()
+                if (discoverAfterGrant) findPeers() else startPeer()
             } else {
-                showRuntimeError("Local network permission is required for direct peer sessions.")
+                showRuntimeError("Local network permission is required for direct peer sessions and discovery.")
             }
         }
     }
