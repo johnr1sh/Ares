@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "android/native"]
+resolver = "2"
+
 [package]
 name = "ares-core"
 version = "0.1.0"

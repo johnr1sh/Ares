@@ -1,0 +1,120 @@
+name: ARES Android
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ares-android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    name: Rust core and Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager --channel=3 "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check shell syntax
+        run: for script in scripts/*.sh; do bash -n "$script"; done
+
+      - name: Verify Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --all-targets --all-features
+
+      - name: Test secure credential bundle packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          bash scripts/provision-lan-pair.sh "$tmp/bundles"
+          bash scripts/package-peer-bundle.sh a "$tmp/bundles" "$tmp/ares-a.peer.zip"
+          bash scripts/package-peer-bundle.sh b "$tmp/bundles" "$tmp/ares-b.peer.zip"
+          for role in a b; do
+            archive="$tmp/ares-$role.peer.zip"
+            test "$(unzip -Z1 "$archive" | wc -l)" -eq 8
+            unzip -Z1 "$archive" | grep -Fxq "$role.der"
+            unzip -Z1 "$archive" | grep -Fxq "$role-key.der"
+            unzip -p "$archive" peer.role | grep -qx "$role"
+            unzip -Z1 "$archive" | grep -Fxq ca.der
+            unzip -Z1 "$archive" | grep -Fxq peer.pin
+            unzip -Z1 "$archive" | grep -Fxq session.id
+            unzip -Z1 "$archive" | grep -Fxq session.key
+            unzip -Z1 "$archive" | grep -Fxq nonce.state
+            if unzip -Z1 "$archive" | grep -q ca.key; then exit 1; fi
+            test "$(stat -c '%a' "$archive")" = 600
+          done
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust JNI libraries
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o ../app/src/main/jniLibs \
+            build --release
+        working-directory: android/native
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Build debug APK
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+        working-directory: android
+
+      - name: Run Android lint
+        run: gradle --no-daemon :app:lintDebug
+        working-directory: android
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ares-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

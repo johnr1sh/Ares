@@ -20,7 +20,7 @@ use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    future,
+    future::{self, Future},
     net::SocketAddr,
     path::PathBuf,
     sync::{
@@ -31,7 +31,7 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, TcpStream, UdpSocket},
-    sync::Notify,
+    sync::{oneshot, Notify},
     time,
 };
 use tokio_rustls::{
@@ -79,6 +79,38 @@ pub struct PeerConfig {
     pub receipt_policy: ReceiptPolicy,
     /// Durable per-peer nonce journal, retained across restarts.
     pub nonce_state_path: PathBuf,
+}
+
+/// Read-only runtime status shared with native app shells and diagnostics.
+#[derive(Debug, Clone)]
+pub struct PeerRuntimeStatus {
+    pub phase: String,
+    pub session: String,
+    pub a_to_b: String,
+    pub b_to_a: String,
+    pub error: String,
+}
+
+impl Default for PeerRuntimeStatus {
+    fn default() -> Self {
+        Self {
+            phase: "idle".to_owned(),
+            session: "Unknown".to_owned(),
+            a_to_b: "Unknown".to_owned(),
+            b_to_a: "Unknown".to_owned(),
+            error: String::new(),
+        }
+    }
+}
+
+impl PeerRuntimeStatus {
+    pub fn wire_format(&self) -> String {
+        let error = self.error.replace(['\r', '\n'], " ");
+        format!(
+            "phase={}\nsession={}\na_to_b={}\nb_to_a={}\nerror={}",
+            self.phase, self.session, self.a_to_b, self.b_to_a, error
+        )
+    }
 }
 
 #[derive(Default)]
@@ -236,8 +268,38 @@ fn derive_key(shared: &[u8; 32], session_id: &[u8; 16], label: &[u8]) -> Result<
 }
 
 pub async fn run_peer(config: PeerConfig) -> Result<()> {
+    run_peer_inner(config, None, future::pending::<()>()).await
+}
+
+/// Native app shells can stop the runtime and read directional health without
+/// scraping process logs.
+pub async fn run_peer_with_shutdown(
+    config: PeerConfig,
+    status: Arc<Mutex<PeerRuntimeStatus>>,
+    shutdown: oneshot::Receiver<()>,
+) -> Result<()> {
+    run_peer_inner(config, Some(status), async move {
+        let _ = shutdown.await;
+    })
+    .await
+}
+
+async fn run_peer_inner<F>(
+    config: PeerConfig,
+    status: Option<Arc<Mutex<PeerRuntimeStatus>>>,
+    shutdown: F,
+) -> Result<()>
+where
+    F: Future<Output = ()>,
+{
     if config.probe_interval.is_zero() || config.observation_timeout <= config.probe_interval {
         bail!("observation timeout must exceed a non-zero probe interval");
+    }
+    if let Some(shared) = status.as_ref() {
+        if let Ok(mut snapshot) = shared.lock() {
+            snapshot.phase = "starting".to_owned();
+            snapshot.error.clear();
+        }
     }
 
     let nonce_sequence = Arc::new(Mutex::new(
@@ -266,9 +328,15 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
     )?));
     let config = Arc::new(config);
     let auth = Arc::new(AuthGate::default());
+    if let Some(shared) = status.as_ref() {
+        if let Ok(mut snapshot) = shared.lock() {
+            snapshot.phase = "connecting".to_owned();
+        }
+    }
 
     let monitor_delivery = Arc::clone(&delivery);
     let monitor_role = config.local_is_a;
+    let monitor_status = status.clone();
     let freshness_timeout = config.observation_timeout.saturating_mul(3);
     let recovery_required = config.receipt_policy.recovery_successes;
     tokio::spawn(async move {
@@ -305,6 +373,16 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
                     },
                 }
                 .state();
+
+                if let Some(shared) = monitor_status.as_ref() {
+                    if let Ok(mut snapshot) = shared.lock() {
+                        if snapshot.phase != "stopping" && snapshot.phase != "stopped" {
+                            snapshot.session = format!("{session:?}");
+                            snapshot.a_to_b = format!("{:?}", directional[0]);
+                            snapshot.b_to_a = format!("{:?}", directional[1]);
+                        }
+                    }
+                }
                 println!(
                     "ARES_STATE local={} session={:?} a_to_b={:?} b_to_a={:?} a_to_b_fresh={} b_to_a_fresh={}",
                     local_name(monitor_role),
@@ -327,12 +405,21 @@ pub async fn run_peer(config: PeerConfig) -> Result<()> {
         nonce_sequence,
         Arc::clone(&auth),
         config,
+        status.clone(),
     );
 
     tokio::select! {
         result = accept_task => result,
         result = connect_task => result,
         result = udp_task => result,
+        _ = shutdown => {
+            if let Some(shared) = status.as_ref() {
+                if let Ok(mut snapshot) = shared.lock() {
+                    snapshot.phase = "stopped".to_owned();
+                }
+            }
+            Ok(())
+        },
     }
 }
 
@@ -464,8 +551,14 @@ async fn udp_supervisor(
     nonce_sequence: Arc<Mutex<PersistentNonceSequence>>,
     auth: Arc<AuthGate>,
     config: Arc<PeerConfig>,
+    status: Option<Arc<Mutex<PeerRuntimeStatus>>>,
 ) -> Result<()> {
     auth.wait_for_mutual_auth().await;
+    if let Some(shared) = status.as_ref() {
+        if let Ok(mut snapshot) = shared.lock() {
+            snapshot.phase = "monitoring".to_owned();
+        }
+    }
     eprintln!(
         "ARES_UDP_SESSION_READY local={} peer={}",
         local_name(config.local_is_a),
