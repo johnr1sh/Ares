@@ -39,7 +39,7 @@ jobs:
 
       - name: Install Android SDK and NDK
         run: |
-          sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;27.2.12479018"
+          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Set up Rust stable
