@@ -1,6 +1,6 @@
 # ARES implementation status
 
-Last updated: 2026-11-28.
+Last updated: 2026-11-29.
 
 ## Implemented
 
@@ -98,3 +98,16 @@ This is evidence for the tested Linux namespace/veth topology and configured imp
 - The new core primitives implement fixed-size SessionHello parsing, canonical role-ordered version/capability negotiation, session transcript identifiers, a bounded retained report history, replay-range decisions, and a lifecycle transition guard.
 - The report outbox now retains recent outcomes separately from retry state after ACK-of-ACK.
 - These are protocol foundations only. No TLS exporter negotiation or live UDP resync message is enabled yet; the existing native PSK/nonce-journal runtime remains the active path.
+
+
+## 2026-11-29 Android integration update
+
+The Android shell now includes:
+- A connected-device foreground service that owns the JNI-backed Rust runtime beyond Activity visibility.
+- Runtime notification and status polling, with conservative handling of a stopped/failed single-use session.
+- Best-effort DNS-SD/mDNS registration and discovery of already-active peer endpoints. Discovery results are untrusted endpoint hints; the Rust mutual-TLS certificate pin remains authoritative.
+- Manual IP entry remains available.
+
+This does **not** yet provide first-contact pairing or dynamic peer-address updates: the current Rust runtime requires a configured remote socket address at startup. Application-data, audio/video, NAT traversal, process-death recovery, and real-device acceptance tests remain outstanding.
+
+The Android foreground-service and discovery changes were pushed directly to `main`. The available GitHub connector did not expose a completed Actions run or check-run result for the latest commits, so the new Android code is **not marked CI-verified** here. The existing workflow is configured to run on pushes; its result must be inspected before treating the APK build/lint as passed.
