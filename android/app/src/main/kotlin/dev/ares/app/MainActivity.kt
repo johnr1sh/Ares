@@ -641,12 +641,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun isIpLiteral(value: String): Boolean {
+        if (value.contains(':')) {
+            return runCatching {
+                java.net.InetAddress.getByName(value) is java.net.Inet6Address
+            }.getOrDefault(false)
+        }
+        val octets = value.split('.')
+        return octets.size == 4 && octets.all { part ->
+            part.isNotEmpty() && part.all(Char::isDigit) &&
+                part.toIntOrNull()?.let { it in 0..255 } == true
+        }
+    }
+
     private fun startPeer() {
         val current = bundle ?: return
         val host = peerAddress.text.toString().trim()
         val port = peerPort.text.toString().trim().toIntOrNull()
         if (host.isBlank() || host.any { it.isWhitespace() }) {
             toast("Enter the peer's LAN IP address")
+            return
+        }
+        if (!isIpLiteral(host)) {
+            toast("Enter a valid IPv4 or IPv6 address, not the router name or a website")
+            return
+        }
+        val ownAddress = localAddressState.tag as? String
+        if (ownAddress != null && host.trim('[', ']') == ownAddress) {
+            toast("That is this phone's IP. Enter the other phone's Wi-Fi IP.")
             return
         }
         if (port == null || port !in 1024..65535) {
