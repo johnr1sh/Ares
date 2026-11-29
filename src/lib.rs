@@ -7,9 +7,6 @@
 //! proof-of-concept runtime with mutual TLS and AEAD-protected UDP telemetry.
 //! It is not yet a production pairing, discovery, media, or browser transport.
 
-#[cfg(all(target_os = "android", feature = "android-jni"))]
-mod android;
-
 mod direction;
 mod nonce;
 mod probe;

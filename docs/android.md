@@ -3,8 +3,9 @@
 ## Current scope
 
 The Android app is a native Kotlin shell around the existing Rust `ares-peer`
-runtime. Rust is built as an Android shared library and called through JNI. The
-app imports one role-specific credential bundle into app-private storage,
+runtime. A small Android JNI shared library links to the existing Rust core;
+the communication engine stays in the core crate. The app imports one
+role-specific credential bundle into app-private storage,
 starts the mutual-TLS / AEAD-protected UDP heartbeat runtime, and displays the
 independently measured A-to-B and B-to-A health states.
 
@@ -43,8 +44,11 @@ From the repository root:
     rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
     cargo install cargo-ndk --locked
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+    export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+    cd android/native
     cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
-      -o android/app/src/main/jniLibs build --release --lib --features android-jni
+      -o ../app/src/main/jniLibs build --release
+    cd ../..
     cd android
     gradle --no-daemon :app:assembleDebug
 

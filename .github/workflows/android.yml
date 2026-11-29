@@ -41,6 +41,7 @@ jobs:
         run: |
           sdkmanager --channel=3 "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -93,8 +94,9 @@ jobs:
       - name: Build Rust JNI libraries
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
-            -o android/app/src/main/jniLibs \
-            build --release --lib --features android-jni
+            -o ../app/src/main/jniLibs \
+            build --release
+        working-directory: android/native
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

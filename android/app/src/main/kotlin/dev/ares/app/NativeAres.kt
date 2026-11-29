@@ -6,7 +6,7 @@ package dev.ares.app
  */
 object NativeAres {
     init {
-        System.loadLibrary("ares_core")
+        System.loadLibrary("ares_android_jni")
     }
 
     external fun startPeer(

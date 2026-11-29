@@ -1,4 +1,6 @@
-use crate::{run_peer_with_shutdown, PeerConfig, PeerRuntimeStatus, ReceiptPolicy};
+#![deny(unsafe_code)]
+
+use ares_core::{run_peer_with_shutdown, PeerConfig, PeerRuntimeStatus, ReceiptPolicy};
 use jni::{
     objects::{JByteArray, JObject, JString},
     sys::jstring,
@@ -164,7 +166,8 @@ fn start_peer(
     Ok(())
 }
 
-#[no_mangle]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_ares_app_NativeAres_startPeer(
     mut env: JNIEnv<'_>,
     _this: JObject<'_>,
@@ -198,7 +201,8 @@ pub extern "system" fn Java_dev_ares_app_NativeAres_startPeer(
     java_string(&mut env, result)
 }
 
-#[no_mangle]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_ares_app_NativeAres_currentStatus(
     mut env: JNIEnv<'_>,
     _this: JObject<'_>,
@@ -212,7 +216,8 @@ pub extern "system" fn Java_dev_ares_app_NativeAres_currentStatus(
     java_string(&mut env, status)
 }
 
-#[no_mangle]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_ares_app_NativeAres_stopPeer(
     mut env: JNIEnv<'_>,
     _this: JObject<'_>,
