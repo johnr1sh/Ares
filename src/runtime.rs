@@ -397,7 +397,7 @@ where
     });
 
     let accept_task = accept_loop(listener, acceptor, Arc::clone(&auth), Arc::clone(&config));
-    let connect_task = connect_loop(connector, Arc::clone(&auth), Arc::clone(&config));
+    let connect_task = connect_loop(connector, Arc::clone(&auth), Arc::clone(&config), status.clone());
     let udp_task = udp_supervisor(
         udp,
         delivery,
@@ -487,10 +487,24 @@ async fn accept_loop(
     }
 }
 
+fn set_connection_detail(
+    status: &Option<Arc<Mutex<PeerRuntimeStatus>>>,
+    detail: String,
+) {
+    if let Some(shared) = status.as_ref() {
+        if let Ok(mut snapshot) = shared.lock() {
+            if snapshot.phase == "connecting" {
+                snapshot.error = detail.replace(['\r', '\n'], " ");
+            }
+        }
+    }
+}
+
 async fn connect_loop(
     connector: TlsConnector,
     auth: Arc<AuthGate>,
     config: Arc<PeerConfig>,
+    status: Option<Arc<Mutex<PeerRuntimeStatus>>>,
 ) -> Result<()> {
     let server_name = ServerName::try_from(config.peer_id.clone())
         .map_err(|_| anyhow!("peer id must be a valid DNS name for certificate SAN"))?;
@@ -500,11 +514,13 @@ async fn connect_loop(
         {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
+                set_connection_detail(&status, format!("Cannot reach {}: {}. Check the other phone's LAN IP, shared Wi-Fi, and port {}.", config.peer_addr, error, config.peer_addr.port()));
                 eprintln!("ARES_CONNECT_RETRY peer={} error={error}", config.peer_id);
                 time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
             Err(_) => {
+                set_connection_detail(&status, format!("Connection to {} timed out. Confirm both phones are on the same LAN and the peer IP is correct.", config.peer_addr));
                 eprintln!("ARES_CONNECT_RETRY peer={} timeout", config.peer_id);
                 time::sleep(Duration::from_millis(500)).await;
                 continue;
@@ -519,11 +535,13 @@ async fn connect_loop(
         {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
+                set_connection_detail(&status, format!("TLS authentication failed: {error}. Confirm that A and B use matching bundles from the same provisioning run."));
                 eprintln!("ARES_TLS_RETRY peer={} error={error}", config.peer_id);
                 time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
             Err(_) => {
+                set_connection_detail(&status, format!("TLS authentication with {} timed out. Check that the other peer is running with its matching credential bundle.", config.peer_addr));
                 eprintln!("ARES_TLS_RETRY peer={} timeout", config.peer_id);
                 time::sleep(Duration::from_millis(500)).await;
                 continue;
@@ -538,6 +556,7 @@ async fn connect_loop(
             local_name(config.local_is_a),
             config.peer_id
         );
+        set_connection_detail(&status, String::new());
         auth.mark(AUTH_OUTBOUND);
         let _tls = tls;
         future::pending::<()>().await;
