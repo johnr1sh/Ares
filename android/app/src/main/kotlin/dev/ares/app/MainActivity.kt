@@ -187,13 +187,12 @@ class MainActivity : Activity() {
         stopButton.isEnabled = false
         stopButton.alpha = 0.45f
         stopButton.setOnClickListener {
-            if (nativeAvailable) {
-                phaseState.text = NativeAres.stopPeer()
-                stopButton.isEnabled = false
-                stopButton.alpha = 0.45f
-                startButton.isEnabled = false
-                startButton.alpha = 0.45f
-            }
+            AresPeerService.stop(this)
+            phaseState.text = "Stopping peer runtime…"
+            stopButton.isEnabled = false
+            stopButton.alpha = 0.45f
+            startButton.isEnabled = false
+            startButton.alpha = 0.45f
         }
 
         page.addView(label(
@@ -496,27 +495,18 @@ class MainActivity : Activity() {
         }
         val address = if (host.contains(':') && !host.startsWith('[')) "[$host]:$port" else "$host:$port"
         try {
-            val response = NativeAres.startPeer(
+            AresPeerService.start(
+                this,
                 current.directory.absolutePath,
                 current.role,
-                "0.0.0.0:$port",
                 address,
-                current.caDer,
-                current.certificateDer,
-                current.privateKeyDer,
-                current.peerPin,
-                current.sessionId,
-                current.sessionKey
+                port
             )
-            if (response.startsWith("OK:")) {
-                phaseState.text = response
-                stopButton.isEnabled = true
-                stopButton.alpha = 1f
-                startButton.isEnabled = false
-                startButton.alpha = 0.45f
-            } else {
-                showRuntimeError(response.removePrefix("ERROR:").trim())
-            }
+            phaseState.text = "Starting foreground peer service…"
+            stopButton.isEnabled = true
+            stopButton.alpha = 1f
+            startButton.isEnabled = false
+            startButton.alpha = 0.45f
         } catch (error: Throwable) {
             showRuntimeError(error.message ?: "Could not start peer")
         }
@@ -559,8 +549,10 @@ class MainActivity : Activity() {
         if (phase == "stopped" || phase == "error") {
             stopButton.isEnabled = false
             stopButton.alpha = 0.45f
-            startButton.isEnabled = phase != "stopped" && bundle != null
-            startButton.alpha = if (startButton.isEnabled) 1f else 0.45f
+            // A session may have consumed its nonce journal before failing.
+            // Never retry the same provisioned session after runtime startup.
+            startButton.isEnabled = false
+            startButton.alpha = 0.45f
         }
     }
 
