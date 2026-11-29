@@ -6,7 +6,7 @@ Status: Rust reliability core and native authenticated heartbeat proof of concep
 
 The first deliverable is a native two-peer core that will prove authenticated communication over a viable IP network, including local-network operation without internet access, and independently detect/localize one-way failures.
 
-The repository currently implements direction-aware state, bounded framing/replay, probe tracking, receiver-reported delivery, and a native mutual-TLS plus AEAD/UDP heartbeat proof of concept. The native runtime has bounded report retry/ACK-of-ACK and Linux namespace fault-injection coverage. Negotiated TLS-exporter sessions, network-level report resynchronization, discovery, production identity/pairing, media, browser runtime, NAT traversal, physical-device LAN validation, and a 100× reliability improvement are not yet implemented.
+The repository currently implements direction-aware state, bounded framing/replay, probe tracking, receiver-reported delivery, and a native mutual-TLS plus AEAD/UDP heartbeat proof of concept. The native runtime has bounded report retry/ACK-of-ACK and Linux namespace fault-injection coverage. Negotiated TLS-exporter sessions, network-level report resynchronization, first-contact pairing/dynamic peer-address updates, production identity/pairing, media, browser runtime, NAT traversal, physical-device LAN validation, and a 100× reliability improvement are not yet implemented. The Android shell has best-effort DNS-SD discovery for endpoints that are already running and authenticated.
 
 ## Current crate boundaries
 
