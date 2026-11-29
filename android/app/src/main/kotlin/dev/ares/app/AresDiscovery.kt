@@ -35,6 +35,8 @@ class AresDiscovery(
         val discovery = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
+            override fun onDiscoveryStopped(serviceType: String) = Unit
+
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!running || !serviceInfo.serviceType.contains(SERVICE_TYPE) ||
                     !serviceInfo.serviceName.startsWith("ARES-peer-", ignoreCase = true)
