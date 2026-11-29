@@ -2,7 +2,7 @@
 
 ## Current scope
 
-The Android app is a native Kotlin shell around the existing Rust \`ares-peer\`
+The Android app is a native Kotlin shell around the existing Rust `ares-peer`
 runtime. Rust is built as an Android shared library and called through JNI. The
 app imports one role-specific credential bundle into app-private storage,
 starts the mutual-TLS / AEAD-protected UDP heartbeat runtime, and displays the
@@ -20,13 +20,13 @@ service and background lifecycle acceptance tests are later engineering work.
 
 ## Build an APK with GitHub Actions
 
-Push a commit to any branch, open a pull request against \`main\`, or run
+Push a commit to any branch, open a pull request against `main`, or run
 **ARES Android** manually from the Actions tab. The workflow:
 
 1. Runs Rust formatting, Clippy, and unit tests.
 2. Cross-compiles the Rust library for Android ARM64, ARMv7, and x86_64.
 3. Builds and lints the Android application.
-4. Publishes \`ares-android-debug-apk\` as a downloadable workflow artifact.
+4. Publishes `ares-android-debug-apk` as a downloadable workflow artifact.
 
 The APK is debug-signed for sideloading, not a Play Store release. A separate
 release-signing workflow should be added with signing material stored only in
@@ -35,7 +35,7 @@ GitHub Actions secrets.
 ## Local build
 
 Requirements: JDK 17+, Android SDK platform 37, Android NDK
-\`27.2.12479018\`, Rust stable, and \`cargo-ndk\` 4.x. Install Gradle 9.3.1
+`27.2.12479018`, Rust stable, and `cargo-ndk` 4.x. Install Gradle 9.3.1
 (the minimum version for Android Gradle Plugin 9.1.1).
 
 From the repository root:
@@ -60,8 +60,8 @@ On a trusted machine, provision a fresh pair of peer identities:
     bash scripts/package-peer-bundle.sh a ares-lan-provisioning ares-a.peer.zip
     bash scripts/package-peer-bundle.sh b ares-lan-provisioning ares-b.peer.zip
 
-Securely transfer \`ares-a.peer.zip\` to the phone configured as peer A and
-\`ares-b.peer.zip\` to peer B. Each archive contains a private certificate key,
+Securely transfer `ares-a.peer.zip` to the phone configured as peer A and
+`ares-b.peer.zip` to peer B. Each archive contains a private certificate key,
 the expected peer fingerprint, and the shared session secret. Never send either
 archive through a public channel, commit it to Git, upload it to a public file
 host, or place it in shared storage.
@@ -84,16 +84,16 @@ Never reset or reuse an old nonce journal with the same session key and ID.
    between the phones.
 2. Import role A's ZIP on one phone and role B's ZIP on the other.
 3. Set each phone's peer IP to the other phone's LAN IP. Both use the same
-   TCP and UDP port on both devices (default \`41001\`).
+   TCP and UDP port on both devices (default `41001`).
 4. Start both peers. Wait for mutual TLS authentication and fresh
    receiver-confirmed heartbeat evidence.
-5. Confirm both screens report \`BidirectionalHealthy\`, with A-to-B and B-to-A
-   individually \`Healthy\`.
+5. Confirm both screens report `BidirectionalHealthy`, with A-to-B and B-to-A
+   individually `Healthy`.
 
-Android 17 (API 37) requires the \`ACCESS_LOCAL_NETWORK\` runtime permission for
+Android 17 (API 37) requires the `ACCESS_LOCAL_NETWORK` runtime permission for
 apps targeting API 37 or higher. ARES requests it only when a LAN session is
 started. The manifest declares the permission; older Android versions continue
-to use the existing \`INTERNET\` permission behavior. If local-network access is
+to use the existing `INTERNET` permission behavior. If local-network access is
 denied or revoked, the direct peer session cannot operate.
 
 A successful APK build does not validate a real Wi-Fi access point, client

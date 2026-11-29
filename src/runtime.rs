@@ -267,7 +267,6 @@ fn derive_key(shared: &[u8; 32], session_id: &[u8; 16], label: &[u8]) -> Result<
     Ok(key)
 }
 
-
 pub async fn run_peer(config: PeerConfig) -> Result<()> {
     run_peer_inner(config, None, future::pending::<()>()).await
 }

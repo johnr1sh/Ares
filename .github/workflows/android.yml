@@ -20,16 +20,18 @@ jobs:
     timeout-minutes: 50
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
 
       - name: Install Android SDK and NDK
         run: |
@@ -66,14 +68,20 @@ jobs:
           bash scripts/provision-lan-pair.sh "$tmp/bundles"
           bash scripts/package-peer-bundle.sh a "$tmp/bundles" "$tmp/ares-a.peer.zip"
           bash scripts/package-peer-bundle.sh b "$tmp/bundles" "$tmp/ares-b.peer.zip"
-          unzip -Z1 "$tmp/ares-a.peer.zip" | sort > "$tmp/a-files"
-          unzip -Z1 "$tmp/ares-b.peer.zip" | sort > "$tmp/b-files"
-          diff -u "$tmp/a-files" "$tmp/b-files"
-          test "$(wc -l < "$tmp/a-files")" -eq 8
-          unzip -p "$tmp/ares-a.peer.zip" peer.role | grep -qx a
-          unzip -p "$tmp/ares-b.peer.zip" peer.role | grep -qx b
-          ! unzip -Z1 "$tmp/ares-a.peer.zip" | grep -q ca.key
-          ! unzip -Z1 "$tmp/ares-b.peer.zip" | grep -q ca.key
+          for role in a b; do
+            archive="$tmp/ares-$role.peer.zip"
+            test "$(unzip -Z1 "$archive" | wc -l)" -eq 8
+            unzip -Z1 "$archive" | grep -Fxq "$role.der"
+            unzip -Z1 "$archive" | grep -Fxq "$role-key.der"
+            unzip -p "$archive" peer.role | grep -qx "$role"
+            unzip -Z1 "$archive" | grep -Fxq ca.der
+            unzip -Z1 "$archive" | grep -Fxq peer.pin
+            unzip -Z1 "$archive" | grep -Fxq session.id
+            unzip -Z1 "$archive" | grep -Fxq session.key
+            unzip -Z1 "$archive" | grep -Fxq nonce.state
+            if unzip -Z1 "$archive" | grep -q ca.key; then exit 1; fi
+            test "$(stat -c '%a' "$archive")" = 600
+          done
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
