@@ -12,12 +12,9 @@ independently measured A-to-B and B-to-A health states.
 This is an Android client for the current reliability proof of concept. It is
 not yet a general communications app: the runtime does not carry application
 messages, audio, or video. Device discovery, automatic pairing, NAT traversal,
-relay, path migration, live TLS-exporter key rotation, and a managed always-on
-foreground service are not implemented.
+relay, path migration, and live TLS-exporter key rotation are not implemented.
 
-The initial app keeps the runtime in its process. Keep ARES in the foreground
-while testing; Android may stop a background process. A managed foreground
-service and background lifecycle acceptance tests are later engineering work.
+The Rust runtime is hosted by an Android connected-device foreground service, so the peer session can continue when the Activity is backgrounded or the screen is locked. Android can still terminate the process under exceptional resource pressure or user force-stop; the service is not a substitute for process-death recovery or device-level acceptance testing.
 
 ## Build an APK with GitHub Actions
 
@@ -26,7 +23,7 @@ Push a commit to any branch, open a pull request against `main`, or run
 
 1. Runs Rust formatting, Clippy, and unit tests.
 2. Cross-compiles the Rust library for Android ARM64, ARMv7, and x86_64.
-3. Builds and lints the Android application.
+3. Builds and lints the Android application, including the foreground service integration.
 4. Publishes `ares-android-debug-apk` as a downloadable workflow artifact.
 
 The APK is debug-signed for sideloading, not a Play Store release. A separate
@@ -110,7 +107,8 @@ and retain both endpoint logs before claiming device-level LAN compatibility.
 - The local private key, peer pin, session ID, nonce journal, and shared
   session key are stored in app-private internal storage.
 - The app requests no contacts, location, microphone, or camera permission.
-  Those features are not implemented.
+  Those features are not implemented. The foreground service uses Android's
+  `connectedDevice` service type and a persistent low-importance notification.
 - The peer IP and port are entered manually. No LAN scanning or discovery is
   performed.
 - The current core's out-of-band PSK and one-use nonce journal remain active.
