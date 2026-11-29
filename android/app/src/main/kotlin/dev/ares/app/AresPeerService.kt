@@ -25,6 +25,7 @@ class AresPeerService : Service() {
     private var advertisedPort = 0
     private var advertisedRole = ""
     private var registrationListener: NsdManager.RegistrationListener? = null
+    private var registrationAttempted = false
 
     private val monitor = object : Runnable {
         override fun run() {
@@ -38,7 +39,7 @@ class AresPeerService : Service() {
                 lastPhase = phase
                 updateNotification(phase)
             }
-            if (phase == "monitoring" && registrationListener == null) {
+            if (phase == "monitoring" && !registrationAttempted) {
                 registerPeerService()
             }
             if (phase == "error" || phase == "stopped") {
@@ -78,19 +79,19 @@ class AresPeerService : Service() {
 
     private fun startRuntime(intent: Intent) {
         if (active) return
-        val initial = notification("Starting secure ARES peer…")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                initial,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, initial)
-        }
-
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().remove(KEY_SERVICE_ERROR).apply()
         try {
+            val initial = notification("Starting secure ARES peer…")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    initial,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, initial)
+            }
+            registrationAttempted = false
             val directory = intent.getStringExtra(EXTRA_DIRECTORY)
                 ?: error("Missing private credential directory")
             val role = intent.getStringExtra(EXTRA_ROLE)
@@ -149,6 +150,7 @@ class AresPeerService : Service() {
     }
 
     private fun registerPeerService() {
+        registrationAttempted = true
         if (advertisedPort !in 1024..65535 || advertisedRole !in setOf("a", "b")) return
         val manager = getSystemService(NsdManager::class.java)
         val info = NsdServiceInfo().apply {
@@ -181,6 +183,7 @@ class AresPeerService : Service() {
             runCatching { manager.unregisterService(listener) }
         }
         registrationListener = null
+        registrationAttempted = false
     }
 
     private fun createNotificationChannel() {
