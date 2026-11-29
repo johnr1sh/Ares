@@ -80,6 +80,7 @@ class AresPeerService : Service() {
             startForeground(NOTIFICATION_ID, initial)
         }
 
+        getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().remove(KEY_SERVICE_ERROR).apply()
         try {
             val directory = intent.getStringExtra(EXTRA_DIRECTORY)
                 ?: error("Missing private credential directory")
@@ -127,6 +128,9 @@ class AresPeerService : Service() {
             handler.post(monitor)
         } catch (error: Throwable) {
             active = false
+            getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
+                .putString(KEY_SERVICE_ERROR, error.message ?: "Could not start the ARES foreground service")
+                .apply()
             updateNotification("error")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -186,6 +190,8 @@ class AresPeerService : Service() {
         private const val EXTRA_ROLE = "peer_role"
         private const val EXTRA_PEER_ADDRESS = "peer_address"
         private const val EXTRA_PORT = "peer_port"
+        const val PREFERENCES = "ares_runtime"
+        const val KEY_SERVICE_ERROR = "service_error"
 
         fun start(context: android.content.Context, directory: String, role: String, peerAddress: String, port: Int) {
             val intent = Intent(context, AresPeerService::class.java).apply {
