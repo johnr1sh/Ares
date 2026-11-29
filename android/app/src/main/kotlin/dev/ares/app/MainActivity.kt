@@ -626,13 +626,28 @@ class MainActivity : Activity() {
         bToAState.text = b.uppercase()
         aToBState.setTextColor(stateColor(a))
         bToAState.setTextColor(stateColor(b))
-        if (phase == "stopped" || phase == "error") {
-            stopButton.isEnabled = false
-            stopButton.alpha = 0.45f
-            // A session may have consumed its nonce journal before failing.
-            // Never retry the same provisioned session after runtime startup.
-            startButton.isEnabled = false
-            startButton.alpha = 0.45f
+        when (phase) {
+            "starting", "connecting", "monitoring" -> {
+                startButton.isEnabled = false
+                startButton.alpha = 0.45f
+                stopButton.isEnabled = true
+                stopButton.alpha = 1f
+            }
+            "stopping", "stopped", "error" -> {
+                stopButton.isEnabled = false
+                stopButton.alpha = 0.45f
+                // A session may have consumed its nonce journal before failing.
+                // Never retry the same provisioned session after runtime startup.
+                startButton.isEnabled = false
+                startButton.alpha = 0.45f
+            }
+            else -> {
+                val canStart = bundle != null && nativeAvailable && serviceError == null
+                startButton.isEnabled = canStart
+                startButton.alpha = if (canStart) 1f else 0.45f
+                stopButton.isEnabled = false
+                stopButton.alpha = 0.45f
+            }
         }
     }
 
