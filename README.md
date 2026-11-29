@@ -46,8 +46,13 @@ See [implementation status](docs/implementation-status.md) for the exact boundar
 7. **M4 — Runtimes:** browser-compatible transport/API with explicit capability negotiation.
 8. **M5 — Multiparty:** group security, forwarding, congestion/load control, and scale testing.
 
+## Native Android client
+
+The optional Android client in `android/` embeds the existing Rust peer runtime through JNI. It imports a role-specific credential ZIP and displays independently measured A→B and B→A health. The first APK is a reliability test client only; application messaging, audio/video, discovery, NAT traversal, production pairing, automatic key rotation, and managed background execution remain future work. See [Android client setup](docs/android.md).
+
 ## Documentation
 
+- [Android client setup](docs/android.md)
 - [Implementation status](docs/implementation-status.md)
 - [Native runtime and packet-drop test](docs/native-runtime.md)
 - [Real-device offline-LAN test](docs/real-device-lan-test.md)

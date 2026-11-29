@@ -1,0 +1,106 @@
+name: ARES Android
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    name: Rust core and Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check shell syntax
+        run: for script in scripts/*.sh; do bash -n "$script"; done
+
+      - name: Verify Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --all-targets --all-features
+
+      - name: Test secure credential bundle packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          bash scripts/provision-lan-pair.sh "$tmp/bundles"
+          bash scripts/package-peer-bundle.sh a "$tmp/bundles" "$tmp/ares-a.peer.zip"
+          bash scripts/package-peer-bundle.sh b "$tmp/bundles" "$tmp/ares-b.peer.zip"
+          unzip -Z1 "$tmp/ares-a.peer.zip" | sort > "$tmp/a-files"
+          unzip -Z1 "$tmp/ares-b.peer.zip" | sort > "$tmp/b-files"
+          diff -u "$tmp/a-files" "$tmp/b-files"
+          test "$(wc -l < "$tmp/a-files")" -eq 8
+          unzip -p "$tmp/ares-a.peer.zip" peer.role | grep -qx a
+          unzip -p "$tmp/ares-b.peer.zip" peer.role | grep -qx b
+          ! unzip -Z1 "$tmp/ares-a.peer.zip" | grep -q ca.key
+          ! unzip -Z1 "$tmp/ares-b.peer.zip" | grep -q ca.key
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust JNI libraries
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o android/app/src/main/jniLibs \
+            build --release --lib --features android-jni
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Build debug APK
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+        working-directory: android
+
+      - name: Run Android lint
+        run: gradle --no-daemon :app:lintDebug
+        working-directory: android
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ares-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

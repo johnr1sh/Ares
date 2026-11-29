@@ -7,6 +7,9 @@
 //! proof-of-concept runtime with mutual TLS and AEAD-protected UDP telemetry.
 //! It is not yet a production pairing, discovery, media, or browser transport.
 
+#[cfg(all(target_os = "android", feature = "android-jni"))]
+mod android;
+
 mod direction;
 mod nonce;
 mod probe;
@@ -27,7 +30,7 @@ pub use receipt::{
     MAX_PENDING_RECEIPTS,
 };
 pub use replay::{ReplayError, ReplayWindow, REPLAY_WINDOW_BITS};
-pub use runtime::{run_peer, session_snapshot, PeerConfig};
+pub use runtime::{run_peer, run_peer_with_shutdown, session_snapshot, PeerConfig, PeerRuntimeStatus};
 pub use session::{
     negotiate_session, NegotiatedSession, NegotiationError, PeerRole, ProtocolRange, ReportHistory,
     ReportHistoryError, ReportRecord, ResyncPlan, SessionHealth, SessionHello, SessionLifecycle,

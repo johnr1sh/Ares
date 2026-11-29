@@ -7,15 +7,21 @@ description = "ARES authenticated native peer runtime and directional reliabilit
 
 [lib]
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "ares-peer"
 path = "src/bin/ares-peer.rs"
 
+[features]
+default = []
+android-jni = ["dep:jni"]
+
 [dependencies]
 anyhow = "1.0.100"
 chacha20poly1305 = "0.10.1"
 hex = "0.4.3"
+jni = { version = "0.21.1", optional = true }
 fs2 = "0.4.3"
 hkdf = "0.12.4"
 sha2 = "0.10.9"

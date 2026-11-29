@@ -1,1 +1,7 @@
 /target/
+/android/.gradle/
+/android/local.properties
+/android/app/build/
+/android/app/src/main/jniLibs/
+/ares-lan-provisioning/
+*.peer.zip
