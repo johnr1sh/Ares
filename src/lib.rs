@@ -32,7 +32,7 @@ pub use receipt::{
 pub use replay::{ReplayError, ReplayWindow, REPLAY_WINDOW_BITS};
 pub use runtime::{
     run_peer, run_peer_with_shutdown, session_snapshot, PeerConfig, PeerRuntimeStatus,
-  };
+};
 pub use session::{
     negotiate_session, NegotiatedSession, NegotiationError, PeerRole, ProtocolRange, ReportHistory,
     ReportHistoryError, ReportRecord, ResyncPlan, SessionHealth, SessionHello, SessionLifecycle,
