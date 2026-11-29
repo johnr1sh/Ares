@@ -48,7 +48,7 @@ See [implementation status](docs/implementation-status.md) for the exact boundar
 
 ## Native Android client
 
-The optional Android client in `android/` embeds the existing Rust peer runtime through JNI. It imports a role-specific credential ZIP and displays independently measured A→B and B→A health. The first APK is a reliability test client only; application messaging, audio/video, discovery, NAT traversal, production pairing, automatic key rotation, and automatic pairing remains future work. The Android client now includes foreground runtime hosting and best-effort mDNS/DNS-SD peer discovery; these features still require physical-device acceptance testing. See [Android client setup](docs/android.md).
+The optional Android client in `android/` embeds the existing Rust peer runtime through JNI. It imports a role-specific credential ZIP, hosts the runtime in a connected-device foreground service, and provides best-effort mDNS/DNS-SD discovery for already-active peer endpoints. The APK remains a reliability test client only; application messaging, audio/video, NAT traversal, production pairing, automatic key rotation, and full discovery-based first-contact pairing remain future work. Foreground lifecycle and LAN discovery still require physical-device acceptance testing. See [Android client setup](docs/android.md).
 
 ## Documentation
 
