@@ -263,7 +263,7 @@ class MainActivity : Activity() {
             textSize = 15f
             setTextColor(white)
             setHintTextColor(muted)
-            singleLine = true
+            setSingleLine(true)
             setPadding(dp(13), dp(11), dp(13), dp(11))
             background = rounded(surfaceAlt, 12, line)
         }
@@ -367,9 +367,9 @@ class MainActivity : Activity() {
         check(sessionId.matches(Regex("(?i)[0-9a-f]{32}"))) { "Session ID must be 32 hexadecimal characters" }
         check(entries["session.key"]?.size == 32) { "Session key must be exactly 32 bytes" }
         check(entries["nonce.state"]?.size == 20) { "Nonce journal has an invalid size" }
-        check(!entries["ca.der"].isNullOrEmpty()) { "Missing CA certificate" }
-        check(!entries["$role.der"].isNullOrEmpty()) { "Missing local certificate for role $role" }
-        check(!entries["$role-key.der"].isNullOrEmpty()) { "Missing local private key for role $role" }
+        check(entries["ca.der"]?.isNotEmpty() == true) { "Missing CA certificate" }
+        check(entries["$role.der"]?.isNotEmpty() == true) { "Missing local certificate for role $role" }
+        check(entries["$role-key.der"]?.isNotEmpty() == true) { "Missing local private key for role $role" }
         check(entries.size == 8) { "Credential ZIP contains an incomplete or extra file" }
 
         val destination = File(filesDir, "ares-bundle")
