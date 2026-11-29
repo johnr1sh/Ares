@@ -141,7 +141,7 @@ class MainActivity : Activity() {
 
         val statusCard = card(page)
         statusCard.addView(label("LIVE SESSION", 11f, muted, true))
-        summaryState = label("NOT CONNECTED", 23f, white, true).apply {
+        summaryState = label("SETUP REQUIRED", 23f, white, true).apply {
             setPadding(0, dp(10), 0, dp(4))
         }
         statusCard.addView(summaryState)
@@ -161,7 +161,7 @@ class MainActivity : Activity() {
         sectionTitle(page, "PEER CONNECTION")
         val connectionCard = card(page)
         connectionCard.addView(label("Peer LAN address", 12f, muted, true))
-        peerAddress = input("192.168.1.20", "Enter the other device's IP")
+        peerAddress = input("", "Enter the other device's LAN IP")
         connectionCard.addView(peerAddress, fieldParams())
         connectionCard.addView(spacer(12))
         connectionCard.addView(label("TCP + UDP port", 12f, muted, true))
@@ -642,12 +642,12 @@ class MainActivity : Activity() {
 
         phaseState.text = when (phase) {
             "starting" -> "Starting native peer runtime…"
-            "connecting" -> "Authenticating both TLS directions"
-            "monitoring" -> "Mutual TLS complete • encrypted UDP probes active"
+            "connecting" -> error.ifBlank { "Connecting to the peer and authenticating both TLS directions" }
+            "monitoring" -> error.ifBlank { "Secure channel established • waiting for fresh delivery proof" }
             "stopping" -> "Stopping peer runtime…"
             "stopped" -> "Session stopped • provision a fresh session before reconnecting"
             "error" -> error.ifBlank { "Native runtime error" }
-            else -> serviceError ?: "Import a peer bundle and enter the other device's LAN IP."
+            else -> serviceError ?: if (bundle == null) "Import the matching A/B credential ZIP to continue." else "Enter the other phone's LAN IP, then start both peers."
         }
         summaryState.text = when (session) {
             "BidirectionalHealthy" -> "TWO-WAY HEALTHY"
