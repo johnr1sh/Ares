@@ -84,11 +84,15 @@ Never reset or reuse an old nonce journal with the same session key and ID.
    WAN uplink for the offline test if appropriate; the LAN must still route
    between the phones.
 2. Import role A's ZIP on one phone and role B's ZIP on the other.
-3. Set each phone's peer IP to the other phone's LAN IP. Both use the same
-   TCP and UDP port on both devices (default `41001`).
-4. Start both peers. Wait for mutual TLS authentication and fresh
+3. Start the peer on the first phone. Its foreground service advertises
+   the TCP endpoint through local DNS-SD/mDNS.
+4. On the second phone, use **Find peers on this Wi-Fi** and select the
+   discovered endpoint. If discovery is blocked by the access point, enter
+   the peer IP manually. Both peers use the same TCP and UDP port (default
+   `41001`).
+5. Start the second peer. Wait for mutual TLS authentication and fresh
    receiver-confirmed heartbeat evidence.
-5. Confirm both screens report `BidirectionalHealthy`, with A-to-B and B-to-A
+6. Confirm both screens report `BidirectionalHealthy`, with A-to-B and B-to-A
    individually `Healthy`.
 
 Android 17 (API 37) requires the `ACCESS_LOCAL_NETWORK` runtime permission for
@@ -109,8 +113,10 @@ and retain both endpoint logs before claiming device-level LAN compatibility.
 - The app requests no contacts, location, microphone, or camera permission.
   Those features are not implemented. The foreground service uses Android's
   `connectedDevice` service type and a persistent low-importance notification.
-- The peer IP and port are entered manually. No LAN scanning or discovery is
-  performed.
+- Local peer discovery uses Android DNS-SD/mDNS and advertises only the
+  role and TCP endpoint. Discovery is an untrusted hint; the Rust mutual-TLS
+  peer certificate pin remains the authentication authority. Manual IP entry
+  remains available when multicast discovery is unavailable.
 - The current core's out-of-band PSK and one-use nonce journal remain active.
   The transport-independent TLS-exporter session negotiation is not wired into
   the live runtime yet.
