@@ -2,11 +2,15 @@ package dev.ares.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +27,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.Inet4Address
 import java.util.zip.ZipInputStream
 
 private const val REQUEST_BUNDLE = 410
@@ -51,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var bToAState: TextView
     private lateinit var bundleState: TextView
     private lateinit var peerAddress: EditText
+    private lateinit var localAddressState: TextView
     private lateinit var peerPort: EditText
     private lateinit var importButton: Button
     private lateinit var discoverButton: Button
@@ -96,6 +102,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        refreshLocalAddress()
         handler.removeCallbacks(pollStatus)
         handler.post(pollStatus)
     }
@@ -172,6 +179,15 @@ class MainActivity : Activity() {
             "Both peers use the same port. Enter the other phone's Wi-Fi/LAN IP, or discover an active ARES peer on this network.",
             12f, muted
         ).apply { setPadding(0, dp(12), 0, 0) })
+        localAddressState = label(
+            "This phone's Wi-Fi IP: checking…",
+            12f, mint, true
+        ).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = rounded(surfaceAlt, 12, line)
+            setOnClickListener { copyLocalAddress() }
+        }
+        connectionCard.addView(localAddressState, fullWidthParams().apply { topMargin = dp(12) })
         discoverButton = actionButton("Find peers on this Wi-Fi", false)
         connectionCard.addView(discoverButton, fullWidthParams().apply { topMargin = dp(12) })
         discoverButton.setOnClickListener { requestLanPermissionThenDiscover() }
@@ -310,6 +326,35 @@ class MainActivity : Activity() {
     private fun fieldParams() = LinearLayout.LayoutParams(-1, dp(50))
     private fun fullWidthParams() = LinearLayout.LayoutParams(-1, dp(54))
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun refreshLocalAddress() {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
+            connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        val network = wifiNetwork ?: connectivity.activeNetwork
+        val addresses = network?.let { connectivity.getLinkProperties(it)?.linkAddresses }
+            ?.map { it.address }
+            ?.filter { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            .orEmpty()
+        val address = addresses.filterIsInstance<Inet4Address>().firstOrNull()
+            ?: addresses.firstOrNull()
+        localAddressState.text = if (address == null || wifiNetwork == null) {
+            "This phone's Wi-Fi IP: unavailable\nConnect to the same Wi-Fi as the other phone"
+        } else {
+            "THIS PHONE'S WI-FI IP\n" + address.hostAddress + "\nTap to copy"
+        }
+        localAddressState.tag = address?.hostAddress
+        localAddressState.isEnabled = address != null
+        localAddressState.alpha = if (address != null) 1f else 0.75f
+    }
+
+    private fun copyLocalAddress() {
+        val address = localAddressState.tag as? String ?: return
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("ARES LAN address", address))
+        toast("This phone's LAN address copied")
+    }
 
     private fun openBundlePicker() {
         if (File(filesDir, "ares-bundle").exists()) {
