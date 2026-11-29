@@ -85,11 +85,12 @@ fn start_peer(
     let expected_peer_sha256 =
         decode_hex::<32>(&read_string(env, peer_sha256)?, "peer SHA-256 pin")?;
     let session_id = decode_hex::<16>(&read_string(env, session_id_hex)?, "session id")?;
-    let shared_session_key: [u8; 32] = read_bytes(env, session_key)?
-        .try_into()
-        .map_err(|bytes: Vec<u8>| {
-            format!("session key must be exactly 32 bytes, got {}", bytes.len())
-        })?;
+    let shared_session_key: [u8; 32] =
+        read_bytes(env, session_key)?
+            .try_into()
+            .map_err(|bytes: Vec<u8>| {
+                format!("session key must be exactly 32 bytes, got {}", bytes.len())
+            })?;
 
     let config = PeerConfig {
         local_is_a,
