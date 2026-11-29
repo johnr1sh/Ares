@@ -329,17 +329,17 @@ class MainActivity : Activity() {
 
     private fun refreshLocalAddress() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
-        val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
-            connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        }
-        val network = wifiNetwork ?: connectivity.activeNetwork
+        val network = connectivity.activeNetwork
+        val isWifi = network?.let {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } == true
         val addresses = network?.let { connectivity.getLinkProperties(it)?.linkAddresses }
             ?.map { it.address }
             ?.filter { !it.isLoopbackAddress && !it.isLinkLocalAddress }
             .orEmpty()
         val address = addresses.filterIsInstance<Inet4Address>().firstOrNull()
             ?: addresses.firstOrNull()
-        localAddressState.text = if (address == null || wifiNetwork == null) {
+        localAddressState.text = if (address == null || !isWifi) {
             "This phone's Wi-Fi IP: unavailable\nConnect to the same Wi-Fi as the other phone"
         } else {
             "THIS PHONE'S WI-FI IP\n" + address.hostAddress + "\nTap to copy"
