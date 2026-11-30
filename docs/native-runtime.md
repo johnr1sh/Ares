@@ -5,6 +5,10 @@
 The native runtime is an authenticated heartbeat and directional-health proof
 of concept. It is not yet a general-purpose media or data transport.
 
+The mutually authenticated TLS control sockets remain open and are monitored
+for peer closure. An unexpected payload or a closed control channel terminates
+the single-use session rather than leaving stale authentication state active.
+
 Each process:
 - opens an outbound TCP/TLS connection to its peer and accepts the peer's
   independent outbound connection;

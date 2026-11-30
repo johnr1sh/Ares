@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::AsyncReadExt,
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{oneshot, Notify},
     time,
@@ -452,6 +453,28 @@ fn build_tls(config: &PeerConfig) -> Result<(TlsAcceptor, TlsConnector)> {
     ))
 }
 
+/// Keep the mutually authenticated TLS control channel observable for the
+/// lifetime of the UDP session. A closed channel invalidates the bootstrap
+/// authentication; unexpected payload is rejected because this channel is
+/// deliberately not an application-data transport.
+async fn await_authenticated_control_channel<R>(stream: &mut R, peer_id: &str) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut byte = [0_u8; 1];
+    match stream.read(&mut byte).await {
+        Ok(0) => bail!(
+            "authenticated TLS control channel closed by peer {peer_id}; stop this session and provision fresh credentials before reconnecting"
+        ),
+        Ok(_) => bail!(
+            "unexpected application data on the authenticated TLS control channel from peer {peer_id}"
+        ),
+        Err(error) => Err(error).with_context(|| {
+            format!("authenticated TLS control channel failed for peer {peer_id}")
+        }),
+    }
+}
+
 async fn accept_loop(
     listener: TcpListener,
     acceptor: TlsAcceptor,
@@ -479,10 +502,8 @@ async fn accept_loop(
                     config.peer_id
                 );
                 auth.mark(AUTH_INBOUND);
-                let _tls = tls;
-                future::pending::<()>().await;
-                #[allow(unreachable_code)]
-                Ok::<(), anyhow::Error>(())
+                let mut tls = tls;
+                await_authenticated_control_channel(&mut tls, &config.peer_id).await
             }
             .await;
             if let Err(error) = result {
@@ -560,8 +581,8 @@ async fn connect_loop(
         );
         set_connection_detail(&status, String::new());
         auth.mark(AUTH_OUTBOUND);
-        let _tls = tls;
-        future::pending::<()>().await;
+        let mut tls = tls;
+        await_authenticated_control_channel(&mut tls, &config.peer_id).await?;
     }
 }
 
@@ -1516,6 +1537,30 @@ mod tests {
         .state();
         assert_eq!(session, SessionState::Degraded);
     }
+    #[tokio::test]
+    async fn authenticated_control_channel_detects_peer_close() {
+        let (peer, mut local) = tokio::io::duplex(64);
+        drop(peer);
+
+        let error = await_authenticated_control_channel(&mut local, "b")
+            .await
+            .expect_err("closed authenticated channel must terminate the session");
+        assert!(error.to_string().contains("closed by peer b"));
+    }
+
+    #[tokio::test]
+    async fn authenticated_control_channel_rejects_unexpected_payload() {
+        let (mut peer, mut local) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut peer, b"x")
+            .await
+            .unwrap();
+
+        let error = await_authenticated_control_channel(&mut local, "a")
+            .await
+            .expect_err("control channel must not carry application payload");
+        assert!(error.to_string().contains("unexpected application data"));
+    }
+
     #[tokio::test]
     async fn auth_gate_waits_for_both_directions_without_losing_wakeups() {
         let gate = Arc::new(AuthGate::default());
