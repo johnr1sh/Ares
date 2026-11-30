@@ -14,6 +14,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 
 /**
  * Owns the Rust peer runtime independently of the Activity lifecycle.
@@ -28,6 +32,8 @@ class AresPeerService : Service() {
     private var advertisedRole = ""
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var registrationAttempted = false
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private val monitor = object : Runnable {
         override fun run() {
@@ -46,6 +52,8 @@ class AresPeerService : Service() {
             }
             if (phase == "error" || phase == "stopped") {
                 active = false
+                unregisterPeerService()
+                releaseSessionLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return
@@ -66,6 +74,7 @@ class AresPeerService : Service() {
                 active = false
                 unregisterPeerService()
                 runCatching { NativeAres.stopPeer() }
+                releaseSessionLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)
                 return START_NOT_STICKY
@@ -122,6 +131,7 @@ class AresPeerService : Service() {
             require(sessionKey.size == 32)
             require(java.io.File(bundle, "nonce.state").length() == 20L)
 
+            acquireSessionLocks()
             val result = NativeAres.startPeer(
                 bundle.absolutePath,
                 role,
@@ -142,6 +152,7 @@ class AresPeerService : Service() {
             handler.post(monitor)
         } catch (error: Throwable) {
             active = false
+            releaseSessionLocks()
             getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
                 .putString(KEY_SERVICE_ERROR, error.message ?: "Could not start the ARES foreground service")
                 .apply()
@@ -149,6 +160,50 @@ class AresPeerService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    /**
+     * Keep the native heartbeat scheduler awake during an active foreground
+     * session. A Wi-Fi lock is used only while Android reports Wi-Fi as the
+     * active transport; the CPU lock is always paired with the session.
+     */
+    private fun acquireSessionLocks() {
+        runCatching {
+            val lock = getSystemService(PowerManager::class.java).newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "ARES:PeerSession"
+            )
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            cpuWakeLock = lock
+        }
+
+        runCatching {
+            val connectivity = getSystemService(ConnectivityManager::class.java)
+            val network = connectivity.activeNetwork
+            val onWifi = network?.let {
+                connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            } == true
+            if (onWifi) {
+                val manager = getSystemService(WifiManager::class.java)
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val lock = manager.createWifiLock(mode, "ARES:PeerSession")
+                lock.setReferenceCounted(false)
+                lock.acquire()
+                wifiLock = lock
+            }
+        }
+    }
+
+    private fun releaseSessionLocks() {
+        wifiLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wifiLock = null
+        cpuWakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        cpuWakeLock = null
     }
 
     private fun registerPeerService() {
@@ -232,6 +287,7 @@ class AresPeerService : Service() {
         handler.removeCallbacks(monitor)
         unregisterPeerService()
         if (active) runCatching { NativeAres.stopPeer() }
+        releaseSessionLocks()
         active = false
         super.onDestroy()
     }

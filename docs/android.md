@@ -16,7 +16,7 @@ already-active peer service, but it does not yet provide first-contact pairing
 or dynamic peer-address updates. NAT traversal, relay, path migration, and
 live TLS-exporter key rotation are not implemented.
 
-The Rust runtime is hosted by an Android connected-device foreground service, so the peer session can continue when the Activity is backgrounded or the screen is locked. Android can still terminate the process under exceptional resource pressure or user force-stop; the service is not a substitute for process-death recovery or device-level acceptance testing.
+The Rust runtime is hosted by an Android connected-device foreground service, so the peer session can continue when the Activity is backgrounded or the screen is locked. While a session is active, the service holds a partial CPU wake lock and (when Wi-Fi is the active network) a low-latency Wi-Fi lock so Android power management is less likely to suspend heartbeat processing during screen-off operation. This intentionally increases battery use; stopping or failing the session releases both locks. Android can still terminate the process under exceptional resource pressure or user force-stop; the service is not a substitute for process-death recovery or device-level acceptance testing.
 
 ## Build an APK with GitHub Actions
 
